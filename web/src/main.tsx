@@ -375,6 +375,10 @@ function App() {
   const loginWindow = useRef<Window | null>(null);
   const socket = useRef<WebSocket | null>(null);
   const conversation = useRef<HTMLDivElement>(null);
+  const followConversation = useRef(true);
+  const galleryOpen = useRef(false);
+  galleryOpen.current = gallery;
+  const seenConversation = useRef<{ workId?: string; count: number; id?: string }>({ count: 0 });
   const [viewport, setViewport] = useState(() => window.innerWidth);
   // Kept as the user left it; what is shown is clamped to the window.
   const [panelWidth, setPanelWidth] = useState<number>(PANEL_WIDTH.default);
@@ -690,9 +694,33 @@ function App() {
 
   useEffect(() => {
     const scroller = conversation.current;
+    if (state.welcome === "pending" || !scroller) return;
+    const remember = () => {
+      if (galleryOpen.current) return;
+      followConversation.current =
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+    };
+    scroller.addEventListener("scroll", remember, { passive: true });
+    return () => scroller.removeEventListener("scroll", remember);
+  }, [state.welcome]);
+
+  useLayoutEffect(() => {
+    const messages = work?.messages ?? [];
+    const last = messages.at(-1);
+    const switched = seenConversation.current.workId !== selected;
+    const appended =
+      !switched &&
+      (messages.length !== seenConversation.current.count || last?.id !== seenConversation.current.id);
+    const own = appended && last?.role === "user";
+    if (gallery) return;
+    seenConversation.current = { workId: selected, count: messages.length, id: last?.id };
+    const scroller = conversation.current;
     if (!scroller) return;
-    scroller.scrollTop = scroller.scrollHeight;
-  }, [selected, work?.messages.length, work?.messages.at(-1)?.text, work?.question?.id, work?.question?.closed]);
+    if (switched || followConversation.current || own) {
+      scroller.scrollTop = scroller.scrollHeight;
+      followConversation.current = true;
+    }
+  }, [gallery, selected, work?.messages.length, work?.messages.at(-1)?.id, work?.messages.at(-1)?.role, work?.messages.at(-1)?.text, work?.question?.id, work?.question?.closed]);
 
   useEffect(() => {
     const sent = answeringRef.current;
@@ -1648,7 +1676,7 @@ function App() {
           </section>
         )}
 
-        <div ref={conversation} inert={updating} className="flex-1 min-h-0 overflow-y-auto px-5 min-[960px]:px-7 py-6">
+        <div ref={conversation} inert={updating} className="relative flex-1 min-h-0 overflow-y-auto [overflow-anchor:none] px-5 min-[960px]:px-7 py-6">
             <div
               className={`mx-auto w-full flex flex-col gap-[18px] ${
                 gallery ? "max-w-[880px]" : "max-w-[720px]"
@@ -1963,8 +1991,6 @@ function App() {
               )}
 
               {!gallery && closingBlock}
-
-              <div />
             </div>
           </div>
 

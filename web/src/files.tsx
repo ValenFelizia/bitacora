@@ -1311,6 +1311,7 @@ export function FilePreviewModal({
   const drawn = useFetchedFile(htmlPreview ? file : undefined, token, fileRevision, htmlPreview ? sourceUrl + "&preview=1" : undefined);
   const pdf = fetched.blob?.type === "application/pdf";
   const plainText = fetched.blob?.type === "text/plain";
+  const documentPreview = Boolean(fetched.url && pdf);
   const index = list.findIndex((f) => f.id === file.id);
   const previewProblem = drawn.problem || fetched.problem;
 
@@ -1338,13 +1339,15 @@ export function FilePreviewModal({
       role="dialog"
       aria-modal="true"
       aria-label={file.name}
-      className="fixed inset-0 z-50 bg-ink/70 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-ink/70 flex items-center justify-center p-4 [container-type:size]"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="bg-surface border border-line rounded-[6px] max-w-[780px] w-full h-[90%] max-h-[90%] flex flex-col overflow-hidden">
-        <header className="flex items-center justify-between gap-4 px-5 py-3.5 border-b border-line">
+      <div className={`bg-surface border border-line rounded-[6px] max-w-[780px] w-full max-h-full min-h-0 flex flex-col overflow-hidden ${
+        documentPreview ? "h-[90%]" : ""
+      }`}>
+        <header className="flex shrink-0 items-center justify-between gap-4 px-5 py-3.5 border-b border-line">
           <div className="min-w-0">
             <h3 className="font-display text-[17px] text-ink truncate">{file.name}</h3>
             {list.length > 1 && index >= 0 && (
@@ -1389,20 +1392,28 @@ export function FilePreviewModal({
             </button>
           </div>
         </header>
-        <div className="relative min-h-0 flex-1 bg-paper">
-          <div className="absolute inset-0 flex items-center justify-center overflow-auto p-5">
-            {fetched.url && (pdf || plainText) ? (
+        {documentPreview ? (
+          <div className="relative min-h-0 flex-1 bg-paper">
+            <iframe
+              src={fetched.url}
+              title={file.name}
+              className="absolute inset-0 h-full w-full border-0"
+            />
+          </div>
+        ) : (
+          <div className="flex min-h-0 items-center justify-center overflow-hidden bg-paper p-5">
+            {fetched.url && plainText ? (
               <iframe
                 src={fetched.url}
                 title={file.name}
-                sandbox={plainText ? "" : undefined}
-                className="h-full w-full border-0"
+                sandbox=""
+                className="h-64 w-full border-0"
               />
             ) : (fetched.url && image) || drawn.url ? (
               <img
                 src={drawn.url || fetched.url}
                 alt={file.name}
-                className="max-h-full max-w-full rounded-[3px] object-contain"
+                className="max-h-[calc(100cqb-11rem)] max-w-full rounded-[3px] object-contain"
               />
             ) : (
               <p className="text-[14px] text-muted">
@@ -1412,8 +1423,8 @@ export function FilePreviewModal({
               </p>
             )}
           </div>
-        </div>
-        <footer className="flex items-center justify-between gap-4 px-5 py-3 border-t border-line bg-surface">
+        )}
+        <footer className="flex shrink-0 items-center justify-between gap-4 px-5 py-3 border-t border-line bg-surface">
           <div className="flex items-center gap-4">
             <button
               type="button"

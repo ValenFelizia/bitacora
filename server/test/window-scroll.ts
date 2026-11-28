@@ -84,6 +84,33 @@ async function assertInside(locator: Locator, label: string) {
   return box;
 }
 
+async function assertOutsideList(locator: Locator, label: string) {
+  await assertInside(locator, label);
+  const inList = await locator.evaluate((element) => Boolean(element.closest(".overflow-y-auto")));
+  assert.equal(inList, false, `${label} is inside the scrolling list`);
+}
+
+async function assertWindowStill(page: Page, label: string) {
+  const box = await page.evaluate(() => {
+    const root = document.getElementById("root");
+    const grid = document.querySelector("#root .grid.h-full");
+    return {
+      doc: document.documentElement.scrollTop,
+      body: document.body.scrollTop,
+      root: root ? root.scrollTop : -1,
+      grid: grid instanceof HTMLElement ? grid.scrollTop : -1,
+    };
+  });
+  assert.equal(box.doc, 0, `${label}: html scrolled to ${box.doc}px`);
+  assert.equal(box.body, 0, `${label}: body scrolled to ${box.body}px`);
+  assert.equal(box.root, 0, `${label}: #root scrolled to ${box.root}px`);
+  assert.equal(box.grid, 0, `${label}: the app grid scrolled to ${box.grid}px`);
+}
+
+function conversationScroller(page: Page) {
+  return page.locator("main .overflow-y-auto").first();
+}
+
 const pdf = Buffer.from(
   "%PDF-1.1\n1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n2 0 obj<< /Type /Pages /Count 1 /Kids [3 0 R] >>endobj\n3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 400] >>endobj\ntrailer<< /Root 1 0 R >>\n%%EOF\n",
 );
@@ -99,7 +126,53 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
     defaultEffort: "high",
     isDefault: index === 0,
   }));
-  const history = { list: async () => chats() } as unknown as CodexHistory;
+  let releaseImport = () => {};
+  const history = {
+    list: async () => chats(),
+    import: async (
+      ids: string[],
+      signal: AbortSignal,
+      accept: (chat: {
+        id: string;
+        title: string;
+        date: string;
+        folder: string;
+        sameFolder: boolean;
+        createdAt: string;
+        messages: { id: string; role: "user"; text: string }[];
+        rollout: string;
+      }) => void,
+    ) => {
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) {
+          resolve();
+          return;
+        }
+        const finish = () => resolve();
+        signal.addEventListener("abort", finish, { once: true });
+        releaseImport = () => {
+          signal.removeEventListener("abort", finish);
+          resolve();
+        };
+      });
+      if (signal.aborted) return [...ids];
+      for (const id of ids) {
+        const chat = chats().find((item) => item.id === id);
+        if (!chat) continue;
+        accept({
+          id: chat.id,
+          title: chat.title,
+          date: chat.date,
+          folder: chat.folder,
+          sameFolder: chat.sameFolder,
+          createdAt: chat.date,
+          messages: [{ id: `${chat.id}-line`, role: "user", text: "Hola" }],
+          rollout: `${chat.id}.jsonl`,
+        });
+      }
+      return ["chat-missing"];
+    },
+  } as unknown as CodexHistory;
   let vite: ViteDevServer | undefined;
   let server: Awaited<ReturnType<typeof serve>> | undefined;
   let browser: Browser | undefined;
@@ -154,9 +227,13 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
     assert.equal(Math.round(opened.innerWidth * opened.dpr), 1600);
     assert.equal(Math.round(opened.innerHeight * opened.dpr), 850);
     assertPageFits(opened, "welcome at 125%");
+    await assertInside(page.getByRole("button", { name: "Saltear las preguntas de la bienvenida" }), "skip welcome");
+    await assertInside(page.getByRole("button", { name: "Seguir" }), "continue welcome");
 
     await setZoom(page, "1.25");
     assertPageFits(await metrics(page), "welcome zoomed to 125%");
+    await assertInside(page.getByRole("button", { name: "Saltear las preguntas de la bienvenida" }), "skip welcome zoomed");
+    await assertInside(page.getByRole("button", { name: "Seguir" }), "continue welcome zoomed");
     await setZoom(page, "");
 
     await page.setViewportSize({ width: CSS_WIDTH, height: 320 });
@@ -164,20 +241,39 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
     assertPageFits(short, "short welcome");
     assert.ok(short.welcome, "welcome scroller missing");
     assert.ok(short.welcome.scroll > short.welcome.client + 1, "the welcome scrolls inside itself");
+    await page.evaluate(() => {
+      const welcome = document.querySelector("main.overflow-y-auto");
+      if (welcome) welcome.scrollTop = welcome.scrollHeight;
+    });
+    await assertInside(page.getByRole("button", { name: "Saltear las preguntas de la bienvenida" }), "skip welcome short");
+    await assertInside(page.getByRole("button", { name: "Seguir" }), "continue welcome short");
+    const welcomeScroll = await page.evaluate(() => ({
+      doc: document.documentElement.scrollTop,
+      body: document.body.scrollTop,
+      root: document.getElementById("root")?.scrollTop ?? -1,
+    }));
+    assert.equal(welcomeScroll.doc, 0, "the short welcome moved the page");
+    assert.equal(welcomeScroll.body, 0, "the short welcome moved the body");
+    assert.equal(welcomeScroll.root, 0, "the short welcome moved #root");
 
     await page.setViewportSize({ width: CSS_WIDTH, height: CSS_HEIGHT });
     await page.getByRole("button", { name: "Saltear las preguntas de la bienvenida" }).click();
     await page.getByRole("heading", { name: "Nuevo trabajo" }).waitFor();
     assertPageFits(await metrics(page), "app at 125%");
+    await assertInside(page.getByLabel("Tu pedido"), "composer");
+    await assertInside(page.getByRole("button", { name: "Enviar pedido" }), "send button");
 
     await setZoom(page, "1.25");
     const zoomed = await metrics(page);
     assertPageFits(zoomed, "app zoomed to 125%");
-    assert.ok(zoomed.sendBottom !== null && zoomed.sendBottom <= zoomed.innerHeight + 1, "the send button stays on screen");
+    await assertInside(page.getByLabel("Tu pedido"), "composer zoomed");
+    await assertInside(page.getByRole("button", { name: "Enviar pedido" }), "send button zoomed");
 
     await page.getByLabel("Tu pedido").fill(`${"Línea de la conversación. ".repeat(12)}\n`.repeat(30));
     await page.getByRole("button", { name: "Enviar pedido" }).click();
     await page.getByText("Línea de la conversación.").waitFor();
+    await assertInside(page.getByLabel("Tu pedido"), "composer after the message");
+    await assertInside(page.getByRole("button", { name: /Enviar pedido|Pausar pedido/ }), "send or pause after the message");
     await page.waitForFunction(() => {
       const conversation = document.querySelector("main .overflow-y-auto");
       if (!conversation) return false;
@@ -199,6 +295,8 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
       followed.conversation > 100 && followed.conversation + 2 >= followed.conversationScroll,
       `the conversation did not follow the new message ${JSON.stringify(followed)}`,
     );
+    await assertWindowStill(page, "after the first message");
+    await assertInside(page.getByRole("button", { name: "Pausar pedido" }), "pause after the message");
     engine.emit({ type: "finished", conversationId: "conversation-1", status: "completed" });
 
     const menuButton = page.getByRole("button", { name: /Cambiar modelo/ });
@@ -216,6 +314,101 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
     await page.keyboard.press("Escape");
     await setZoom(page, "");
 
+    const conversation = conversationScroller(page);
+    await conversation.evaluate((element) => {
+      element.scrollTop = 0;
+      element.dispatchEvent(new Event("scroll"));
+    });
+    engine.emit({
+      type: "message",
+      conversationId: "conversation-1",
+      id: "aside",
+      text: "Nota aparte. ".repeat(40),
+      delta: false,
+    });
+    await page.waitForFunction(() => {
+      const conversation = document.querySelector("main .overflow-y-auto");
+      return conversation?.textContent?.includes("Nota aparte.") ?? false;
+    });
+    const stayed = await conversation.evaluate((element) => element.scrollTop);
+    assert.ok(stayed < 40, `the conversation jumped to ${stayed}px while reading above`);
+
+    await conversation.evaluate((element) => {
+      const room = element.scrollHeight - element.clientHeight;
+      element.scrollTop = Math.max(0, room - 40);
+      element.dispatchEvent(new Event("scroll"));
+    });
+    engine.emit({
+      type: "message",
+      conversationId: "conversation-1",
+      id: "aside",
+      text: `${"Nota aparte. ".repeat(40)}y sigue cerca.`,
+      delta: false,
+    });
+    await page.getByText("y sigue cerca.").waitFor();
+    const followedNear = await conversation.evaluate((element) => ({
+      top: element.scrollTop,
+      room: element.scrollHeight - element.clientHeight,
+    }));
+    assert.ok(
+      followedNear.top + 2 >= followedNear.room,
+      `near the end, the conversation stayed at ${followedNear.top}px of ${followedNear.room}px`,
+    );
+
+    await conversation.evaluate((element) => {
+      element.scrollTop = 0;
+      element.dispatchEvent(new Event("scroll"));
+    });
+    await page.getByLabel("Tu pedido").fill("Mi mensaje");
+    await page.getByRole("button", { name: "Enviar pedido" }).click();
+    await page.waitForFunction(() => {
+      const conversation = document.querySelector("main .overflow-y-auto");
+      const box = document.querySelector("#request");
+      return (conversation?.textContent?.includes("Mi mensaje") ?? false)
+        && box instanceof HTMLTextAreaElement
+        && box.value === "";
+    });
+    const followedOwn = await conversation.evaluate((element) => ({
+      top: element.scrollTop,
+      room: element.scrollHeight - element.clientHeight,
+    }));
+    assert.ok(
+      followedOwn.room > 100 && followedOwn.top + 2 >= followedOwn.room,
+      `the person's message stayed at ${followedOwn.top}px of ${followedOwn.room}px`,
+    );
+    engine.emit({ type: "finished", conversationId: "conversation-1", status: "completed" });
+    await page.getByRole("button", { name: "Enviar pedido" }).waitFor();
+    await assertWindowStill(page, "after more messages");
+
+    await page.getByRole("button", { name: "Galería" }).click();
+    await page.getByRole("heading", { name: "Todo lo que armamos" }).waitFor();
+    await conversation.evaluate((element) => {
+      const block = document.createElement("div");
+      block.style.cssText = "height:2400px;flex-shrink:0";
+      element.appendChild(block);
+      element.scrollTop = 0;
+      element.dispatchEvent(new Event("scroll"));
+    });
+    engine.emit({
+      type: "message",
+      conversationId: "conversation-1",
+      id: "while-gallery",
+      text: "Esto no mueve la galería.",
+      delta: false,
+    });
+    engine.emit({ type: "title", conversationId: "conversation-1", title: "Cataratas del Iguazú" });
+    const renamed = page.getByRole("button", { name: /^Cataratas del Iguazú/ });
+    await renamed.waitFor();
+    const galleryTop = await conversation.evaluate((element) => element.scrollTop);
+    assert.ok(galleryTop < 40, `the gallery jumped to ${galleryTop}px`);
+    await conversation.evaluate((element) => {
+      for (const block of element.querySelectorAll("div")) {
+        if (block instanceof HTMLElement && block.style.height === "2400px") block.remove();
+      }
+    });
+    await renamed.click();
+    await page.getByRole("heading", { name: "Cataratas del Iguazú" }).waitFor();
+
     await page.evaluate(() => {
       const list = document.querySelector("nav.overflow-y-auto");
       const listBlock = document.createElement("div");
@@ -231,6 +424,9 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
     assert.ok(tall.conversation && tall.conversation.scroll > tall.conversation.client + 1, `the conversation scrolls inside ${JSON.stringify(tall)}`);
     assert.ok(tall.works && tall.works.scroll > tall.works.client + 1, `the work list scrolls inside ${JSON.stringify(tall)}`);
     assert.ok(tall.deliverables && tall.deliverables.scroll > tall.deliverables.client + 1, `deliverables scroll inside ${JSON.stringify(tall)}`);
+    await assertInside(page.getByLabel("Tu pedido"), "composer with a long conversation");
+    await assertInside(page.getByRole("button", { name: "Enviar pedido" }), "send with a long conversation");
+    await assertInside(page.getByLabel("Qué querés ver en el panel"), "deliverables header");
 
     await setZoom(page, "1.25");
     assertPageFits(await metrics(page), "tall panels zoomed to 125%");
@@ -255,6 +451,20 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
     const dialogBox = await dialog.evaluate((element) => ({ client: element.clientHeight, scroll: element.scrollHeight }));
     assert.ok(dialogBox.scroll <= dialogBox.client + 1, `the dialog itself scrolls (${dialogBox.scroll}px in ${dialogBox.client}px)`);
     assertPageFits(await metrics(page), "codex dialog");
+    await dialog.getByRole("checkbox").first().check();
+    await dialog.getByRole("button", { name: "Traer seleccionados" }).click();
+    const importing = dialog.getByText("Trayendo tus chats…");
+    await importing.waitFor();
+    await assertOutsideList(importing, "importing status");
+    releaseImport();
+    const imported = dialog.getByText("Ya podés abrir los chats desde Trabajos.");
+    const importError = dialog.getByRole("alert");
+    await imported.waitFor();
+    await importError.waitFor();
+    await assertOutsideList(imported, "imported status");
+    await assertOutsideList(importError, "import error");
+    await assertInside(dialog.getByRole("button", { name: "Cerrar", exact: true }), "close after status");
+    await assertInside(dialog.getByRole("button", { name: "Traer seleccionados" }), "import after status");
     await dialog.getByRole("button", { name: "Cerrar", exact: true }).click();
     await setZoom(page, "");
     await page.setViewportSize({ width: CSS_WIDTH, height: CSS_HEIGHT });
@@ -322,6 +532,8 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
     const drawer = await metrics(page);
     assertPageFits(drawer, "mobile drawer");
     assert.ok(drawer.works && drawer.works.scroll > drawer.works.client + 1, `the drawer list scrolls inside ${JSON.stringify(drawer.works)}`);
+    await assertInside(page.getByRole("button", { name: "Cerrar menú" }), "close works drawer");
+    await assertInside(page.getByRole("button", { name: "Nuevo trabajo" }), "works drawer header");
     await page.getByRole("button", { name: "Cerrar menú" }).click();
 
     await page.getByRole("button", { name: "Ver lo que está para mandar" }).click();
@@ -338,7 +550,10 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
       mobilePanel.deliverables && mobilePanel.deliverables.scroll > mobilePanel.deliverables.client + 1,
       `mobile deliverables scroll inside ${JSON.stringify(mobilePanel.deliverables)}`,
     );
+    await assertInside(page.getByRole("button", { name: "Cerrar panel" }), "close deliverables");
+    await assertInside(page.getByLabel("Qué querés ver en el panel"), "deliverables header narrow");
   } finally {
+    releaseImport();
     await browser?.close();
     await vite?.close();
     await server?.close();

@@ -139,7 +139,7 @@ export function CodexImport({ online, workspace, openRequest = 0, hideTrigger = 
         aria-labelledby="codex-import-heading"
         onCancel={event => { if (phase === "importing") event.preventDefault(); }}
         onClose={() => { if (!dialog.current?.open) send({ type: "cancelCodexChatList" }); }}
-        className="codex-import m-auto w-[calc(100%-2rem)] max-w-[560px] max-h-[calc(100%-2rem)] overflow-hidden open:flex open:flex-col rounded-[6px] border border-line bg-surface p-0 text-ink backdrop:bg-ink/40"
+        className="codex-import m-auto w-[calc(100%-2rem)] max-w-[560px] max-h-[calc(100%-2rem)] overflow-hidden rounded-[6px] border border-line bg-surface p-0 text-ink backdrop:bg-ink/40"
       >
         <div className="flex min-h-0 flex-col">
           <header className="flex shrink-0 items-center justify-between gap-3 px-5 pb-3 pt-4">
@@ -184,14 +184,18 @@ export function CodexImport({ online, workspace, openRequest = 0, hideTrigger = 
                 ))}
               </ul>
             )}
-            <div role="status" className="text-[15px] text-muted">
-              {phase === "loading" ? <p className="pb-4">Buscando tus chats…</p>
-                : phase === "importing" ? <p className="pt-3">Trayendo tus chats…</p>
-                : status ? <p className="pt-3">{status}</p>
-                : !chats.length && !error ? <p className="pb-4">No encontré chats de Codex en esta compu.</p> : null}
-            </div>
-            {error && <p role="alert" className="pt-3 text-[15px] text-danger">{error}</p>}
+            {phase === "loading" && <p role="status" className="pb-4 text-[15px] text-muted">Buscando tus chats…</p>}
+            {phase === "ready" && !chats.length && !error && (
+              <p className="pb-4 text-[15px] text-muted">No encontré chats de Codex en esta compu.</p>
+            )}
           </div>
+          {(phase === "importing" || status || error) && (
+            <div className="flex shrink-0 flex-col gap-2 px-5 pt-3 text-[15px]">
+              {phase === "importing" && <p role="status" className="text-muted">Trayendo tus chats…</p>}
+              {phase === "ready" && status && <p role="status" className="text-muted">{status}</p>}
+              {error && <p role="alert" className="text-danger">{error}</p>}
+            </div>
+          )}
           {(chats.length > 0 || error) && (
             <footer className="flex shrink-0 justify-end gap-2 px-5 py-4 text-[14px]">
               {error && phase === "ready" && <button type="button" disabled={!online} className={button + " border-line"} onClick={load}>Actualizar lista</button>}
