@@ -1343,7 +1343,7 @@ export function FilePreviewModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="bg-surface border border-line rounded-[6px] max-w-[780px] w-full max-h-[90dvh] flex flex-col overflow-hidden">
+      <div className="bg-surface border border-line rounded-[6px] max-w-[780px] w-full max-h-[90%] flex flex-col overflow-hidden">
         <header className="flex items-center justify-between gap-4 px-5 py-3.5 border-b border-line">
           <div className="min-w-0">
             <h3 className="font-display text-[17px] text-ink truncate">{file.name}</h3>

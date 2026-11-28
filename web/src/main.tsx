@@ -1105,7 +1105,7 @@ function App() {
         />
       ) : (
         <div
-          className={`grid h-dvh grid-cols-1 bg-paper text-ink overflow-hidden ${
+          className={`grid h-full min-h-0 grid-cols-1 bg-paper text-ink overflow-hidden ${
             gallery
               ? "min-[960px]:grid-cols-[220px_minmax(0,1fr)]"
               : "min-[960px]:grid-cols-[220px_minmax(0,1fr)_var(--panel-width)]"

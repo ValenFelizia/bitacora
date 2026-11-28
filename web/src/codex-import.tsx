@@ -139,9 +139,9 @@ export function CodexImport({ online, workspace, openRequest = 0, hideTrigger = 
         aria-labelledby="codex-import-heading"
         onCancel={event => { if (phase === "importing") event.preventDefault(); }}
         onClose={() => { if (!dialog.current?.open) send({ type: "cancelCodexChatList" }); }}
-        className="m-auto w-[calc(100%-2rem)] max-w-[560px] max-h-[calc(100dvh-2rem)] rounded-[6px] border border-line bg-surface p-0 text-ink backdrop:bg-ink/40"
+        className="m-auto w-[calc(100%-2rem)] max-w-[560px] max-h-[calc(100%-2rem)] rounded-[6px] border border-line bg-surface p-0 text-ink backdrop:bg-ink/40"
       >
-        <div className="flex max-h-[calc(100dvh-2rem)] flex-col">
+        <div className="flex max-h-[calc(100%-2rem)] flex-col">
           <header className="flex items-center justify-between gap-3 px-5 pb-3 pt-4">
             <h2 id="codex-import-heading" className="font-display text-[20px]">Traer chats de Codex</h2>
             <button

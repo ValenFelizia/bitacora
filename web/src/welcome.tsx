@@ -139,8 +139,8 @@ export function Welcome({
         : undefined;
 
   return (
-    <main className="min-h-dvh bg-paper text-ink">
-      <div className="mx-auto flex min-h-dvh w-full max-w-[560px] flex-col px-6 pb-10 pt-6">
+    <main className="h-full overflow-y-auto bg-paper text-ink">
+      <div className="mx-auto flex min-h-full w-full max-w-[560px] flex-col px-6 pb-10 pt-6">
         <header className="mb-12 flex items-baseline justify-between gap-4">
           <div className="font-display text-[25px] leading-none text-ink">
             Bitácora
