@@ -116,6 +116,37 @@ test('HTTP files require session token, local host, allowed origin and registere
     assert.equal(good.status, 200); assert.match(good.headers.get('content-disposition')!, /attachment.*%C3%B1/);
     assert.deepEqual(Buffer.from(await good.arrayBuffer()), png);
     assert.equal(good.headers.get('access-control-allow-origin'), null);
+
+    const workId = messages.find(m => m.state?.works[0]?.id).state.works[0].id;
+    const quote = 'cotización Natal.pdf';
+    const quotePath = join(f.files.root, quote);
+    const pdf = '%PDF-1.4\nBitácora';
+    await writeFile(quotePath, pdf);
+    await writeFile(join(f.dir, 'outside.pdf'), pdf);
+    await symlink(f.dir, join(f.files.root, 'junction'), 'junction');
+    const citedFile = (reference: string, work = workId) =>
+      `${base}/files?${new URLSearchParams({ reference, work })}`;
+    assert.equal((await fetch(citedFile(quote))).status, 403);
+    assert.equal((await fetch(citedFile(quote, 'other-work'), { headers: screenHeaders })).status, 404);
+    for (const path of [quote, quotePath, quotePath.replace(/\\/g, '/')]) {
+      const head = await fetch(citedFile(path), { method: 'HEAD', headers: screenHeaders });
+      assert.equal(head.status, 200);
+      assert.equal(await head.text(), '');
+      assert.equal(head.headers.get('content-type'), 'application/pdf');
+      assert.match(head.headers.get('content-disposition')!, /attachment.*cotizaci%C3%B3n%20Natal\.pdf/);
+      const download = await fetch(citedFile(path), { headers: screenHeaders });
+      assert.equal(download.status, 200);
+      assert.equal(await download.text(), pdf);
+    }
+    for (const path of ['missing.pdf', '../outside.pdf', join(f.dir, 'outside.pdf'), 'junction/outside.pdf', 'junction', 'cotización Natal.pdf:stream', '//server/share/outside.pdf']) {
+      for (const method of ['HEAD', 'GET']) {
+        const unavailable = await fetch(citedFile(path), { method, headers: screenHeaders });
+        assert.equal(unavailable.status, 404, path);
+        assert.equal(await unavailable.text(), '');
+      }
+    }
+    await rm(quotePath);
+    assert.equal((await fetch(citedFile(quote), { headers: screenHeaders })).status, 404);
     await rm(join(f.files.root, ref.path));
     assert.equal((await fetch(url, { headers: screenHeaders })).status, 404);
   } finally {

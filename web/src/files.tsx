@@ -287,6 +287,63 @@ function triggerDownload(url: string, name: string) {
   a.click();
 }
 
+export function ReferencedFileCard({ name, url, token }: { name: string; url?: string; token?: string }) {
+  const [status, setStatus] = useState<"unavailable" | "available" | "downloading">("unavailable");
+  const request = useRef<AbortController>(null);
+
+  useEffect(() => {
+    setStatus("unavailable");
+    if (!url || !token) return;
+    const controller = new AbortController();
+    request.current = controller;
+    void fetch(url, { method: "HEAD", headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
+      .then(response => {
+        if (response.ok && !controller.signal.aborted) setStatus("available");
+      })
+      .catch(() => {});
+    return () => {
+      controller.abort();
+      request.current = null;
+    };
+  }, [url, token]);
+
+  async function download() {
+    const signal = request.current?.signal;
+    if (!url || !token || !signal || status !== "available") return;
+    setStatus("downloading");
+    try {
+      const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal });
+      if (!response.ok) throw new Error("File unavailable");
+      const blob = await response.blob();
+      if (signal.aborted) return;
+      const objectUrl = URL.createObjectURL(blob);
+      triggerDownload(objectUrl, name);
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      setStatus("available");
+    } catch {
+      if (!signal.aborted) setStatus("unavailable");
+    }
+  }
+
+  if (status === "unavailable") return <span>{name}</span>;
+  return (
+    <span className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-[6px] border border-line bg-surface px-2.5 py-1.5 align-middle text-[13px]">
+      <FileText size={16} strokeWidth={1.75} className="shrink-0 text-muted" aria-hidden="true" />
+      <span className="min-w-0 font-bold text-ink">{name}</span>
+      <button
+        className="inline-flex shrink-0 items-center gap-1 text-ink hover:underline disabled:opacity-50"
+        type="button"
+        disabled={status === "downloading"}
+        onClick={() => void download()}
+        aria-label={`Descargar ${name}`}
+      >
+        <ArrowDownToLine size={16} strokeWidth={1.75} className="text-accent" aria-hidden="true" />
+        {status === "downloading" ? "Descargando…" : "Descargar"}
+      </button>
+    </span>
+  );
+}
+
 async function downloadBatchFiles(
   files: FileRef[],
   token: string,
