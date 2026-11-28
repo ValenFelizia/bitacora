@@ -12,6 +12,7 @@
     "dev": "concurrently -k -n server,web \"npm run dev -w server\" \"npm run dev -w web\"",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test --test-timeout=60000 server/test/*.test.ts",
+    "test:window": "tsx --test --test-timeout=180000 server/test/window-scroll.ts",
     "build": "npm run build -w web",
     "build:installer": "tauri build",
     "prepare:installer": "npm run build && node scripts/prepare-installer.mjs",

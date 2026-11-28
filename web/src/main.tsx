@@ -374,7 +374,7 @@ function App() {
   const [login, setLogin] = useState<string>();
   const loginWindow = useRef<Window | null>(null);
   const socket = useRef<WebSocket | null>(null);
-  const bottom = useRef<HTMLDivElement>(null);
+  const conversation = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState(() => window.innerWidth);
   // Kept as the user left it; what is shown is clamped to the window.
   const [panelWidth, setPanelWidth] = useState<number>(PANEL_WIDTH.default);
@@ -689,7 +689,9 @@ function App() {
   }, [navOpen, deliverablesOpen]);
 
   useEffect(() => {
-    bottom.current?.scrollIntoView({ block: "end" });
+    const scroller = conversation.current;
+    if (!scroller) return;
+    scroller.scrollTop = scroller.scrollHeight;
   }, [selected, work?.messages.length, work?.messages.at(-1)?.text, work?.question?.id, work?.question?.closed]);
 
   useEffect(() => {
@@ -1646,7 +1648,7 @@ function App() {
           </section>
         )}
 
-        <div inert={updating} className="flex-1 min-h-0 overflow-y-auto px-5 min-[960px]:px-7 py-6">
+        <div ref={conversation} inert={updating} className="flex-1 min-h-0 overflow-y-auto px-5 min-[960px]:px-7 py-6">
             <div
               className={`mx-auto w-full flex flex-col gap-[18px] ${
                 gallery ? "max-w-[880px]" : "max-w-[720px]"
@@ -1962,7 +1964,7 @@ function App() {
 
               {!gallery && closingBlock}
 
-              <div ref={bottom} />
+              <div />
             </div>
           </div>
 
@@ -1976,7 +1978,7 @@ function App() {
               state.engine.safety.allowed &&
               !!protectionWarning(state.engine.safety)) ||
             showProblemBanner) && (
-            <div className="shrink-0 max-h-[40dvh] overflow-y-auto px-5 min-[960px]:px-7 pt-2 pb-3">
+            <div className="shrink-0 max-h-[40%] overflow-y-auto px-5 min-[960px]:px-7 pt-2 pb-3">
               <div className="mx-auto w-full max-w-[720px] flex flex-col gap-2.5">
                 {!online && work && (
                   <section
@@ -2195,6 +2197,7 @@ function App() {
           <div inert={updating} className="shrink-0 px-5 min-[960px]:px-7 pb-5">
             <form
               className="relative mx-auto w-full max-w-[720px] bg-surface border border-line focus-within:border-ink rounded-[6px] px-3 py-2.5 flex flex-col gap-2"
+              style={{ anchorName: "--composer" } as React.CSSProperties}
               onSubmit={(e) => {
                 e.preventDefault();
                 submitRequest();

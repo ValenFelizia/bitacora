@@ -1343,7 +1343,7 @@ export function FilePreviewModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="bg-surface border border-line rounded-[6px] max-w-[780px] w-full max-h-[90%] flex flex-col overflow-hidden">
+      <div className="bg-surface border border-line rounded-[6px] max-w-[780px] w-full h-[90%] max-h-[90%] flex flex-col overflow-hidden">
         <header className="flex items-center justify-between gap-4 px-5 py-3.5 border-b border-line">
           <div className="min-w-0">
             <h3 className="font-display text-[17px] text-ink truncate">{file.name}</h3>
@@ -1389,27 +1389,29 @@ export function FilePreviewModal({
             </button>
           </div>
         </header>
-        <div className="flex-1 min-h-0 overflow-auto p-5 bg-paper flex items-center justify-center">
-          {fetched.url && (pdf || plainText) ? (
-            <iframe
-              src={fetched.url}
-              title={file.name}
-              sandbox={plainText ? "" : undefined}
-              className="h-[68dvh] w-full border-0"
-            />
-          ) : (fetched.url && image) || drawn.url ? (
-            <img
-              src={drawn.url || fetched.url}
-              alt={file.name}
-              className="max-h-[65dvh] max-w-full rounded-[3px] object-contain"
-            />
-          ) : (
-            <p className="text-[14px] text-muted">
-              {fetched.missing && !previewProblem ? "Ya no está disponible."
-                 : fetched.loading || drawn.loading ? "Cargando…"
-                : previewProblem || "Descargalo para verlo."}
-            </p>
-          )}
+        <div className="relative min-h-0 flex-1 bg-paper">
+          <div className="absolute inset-0 flex items-center justify-center overflow-auto p-5">
+            {fetched.url && (pdf || plainText) ? (
+              <iframe
+                src={fetched.url}
+                title={file.name}
+                sandbox={plainText ? "" : undefined}
+                className="h-full w-full border-0"
+              />
+            ) : (fetched.url && image) || drawn.url ? (
+              <img
+                src={drawn.url || fetched.url}
+                alt={file.name}
+                className="max-h-full max-w-full rounded-[3px] object-contain"
+              />
+            ) : (
+              <p className="text-[14px] text-muted">
+                {fetched.missing && !previewProblem ? "Ya no está disponible."
+                   : fetched.loading || drawn.loading ? "Cargando…"
+                  : previewProblem || "Descargalo para verlo."}
+              </p>
+            )}
+          </div>
         </div>
         <footer className="flex items-center justify-between gap-4 px-5 py-3 border-t border-line bg-surface">
           <div className="flex items-center gap-4">
