@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowDownToLine,
   ChevronLeft,
@@ -287,49 +288,112 @@ function triggerDownload(url: string, name: string) {
   a.click();
 }
 
-export function ReferencedFileCard({ name, url, token }: { name: string; url?: string; token?: string }) {
+const previewMime: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".pdf": "application/pdf",
+  ".txt": "text/plain",
+  ".md": "text/plain",
+  ".csv": "text/plain",
+  ".json": "text/plain",
+};
+
+function mimeForName(name: string) {
+  const dot = name.lastIndexOf(".");
+  return previewMime[dot >= 0 ? name.slice(dot).toLowerCase() : ""] || "application/octet-stream";
+}
+
+export function ReferencedFileCard({
+  name,
+  url,
+  token,
+  fileRevision,
+}: {
+  name: string;
+  url?: string;
+  token?: string;
+  fileRevision?: number;
+}) {
   const [status, setStatus] = useState<"unavailable" | "available" | "downloading">("unavailable");
-  const request = useRef<AbortController>(null);
+  const [preview, setPreview] = useState(false);
+  const downloadRequest = useRef<AbortController>(null);
+  const target = useRef({ url, token });
 
   useEffect(() => {
-    setStatus("unavailable");
-    if (!url || !token) return;
+    const sameTarget = target.current.url === url && target.current.token === token;
+    target.current = { url, token };
+    if (!url || !token) {
+      downloadRequest.current?.abort();
+      downloadRequest.current = null;
+      setPreview(false);
+      setStatus("unavailable");
+      return;
+    }
+    if (!sameTarget) {
+      downloadRequest.current?.abort();
+      downloadRequest.current = null;
+      setPreview(false);
+      setStatus("unavailable");
+    }
     const controller = new AbortController();
-    request.current = controller;
+    let ignore = false;
     void fetch(url, { method: "HEAD", headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
       .then(response => {
-        if (response.ok && !controller.signal.aborted) setStatus("available");
+        if (ignore) return;
+        setStatus(current => current === "downloading" ? current : response.ok ? "available" : "unavailable");
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!ignore) setStatus(current => current === "downloading" ? current : "unavailable");
+      });
     return () => {
+      ignore = true;
       controller.abort();
-      request.current = null;
     };
-  }, [url, token]);
+  }, [url, token, fileRevision]);
 
   async function download() {
-    const signal = request.current?.signal;
-    if (!url || !token || !signal || status !== "available") return;
+    if (!url || !token || status !== "available") return;
+    const controller = new AbortController();
+    downloadRequest.current = controller;
     setStatus("downloading");
     try {
-      const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal });
+      const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal });
       if (!response.ok) throw new Error("File unavailable");
       const blob = await response.blob();
-      if (signal.aborted) return;
+      if (controller.signal.aborted) return;
       const objectUrl = URL.createObjectURL(blob);
       triggerDownload(objectUrl, name);
       window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
       setStatus("available");
     } catch {
-      if (!signal.aborted) setStatus("unavailable");
+      if (!controller.signal.aborted) setStatus("unavailable");
     }
   }
 
   if (status === "unavailable") return <span>{name}</span>;
+  const file: FileRef = { id: url || name, path: name, name, mime: mimeForName(name), createdAt: "" };
   return (
-    <span className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-[6px] border border-line bg-surface px-2.5 py-1.5 align-middle text-[13px]">
+    <span
+      className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-[6px] border border-line bg-surface px-2.5 py-1.5 align-middle text-[13px]"
+      onClick={event => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+    >
       <FileText size={16} strokeWidth={1.75} className="shrink-0 text-muted" aria-hidden="true" />
       <span className="min-w-0 font-bold text-ink">{name}</span>
+      <button
+        className="inline-flex shrink-0 items-center gap-1 text-ink hover:underline"
+        type="button"
+        onClick={() => setPreview(true)}
+        aria-label={`Abrir ${name}`}
+      >
+        <Eye size={16} strokeWidth={1.75} className="text-accent" aria-hidden="true" />
+        Abrir
+      </button>
       <button
         className="inline-flex shrink-0 items-center gap-1 text-ink hover:underline disabled:opacity-50"
         type="button"
@@ -340,6 +404,18 @@ export function ReferencedFileCard({ name, url, token }: { name: string; url?: s
         <ArrowDownToLine size={16} strokeWidth={1.75} className="text-accent" aria-hidden="true" />
         {status === "downloading" ? "Descargando…" : "Descargar"}
       </button>
+      {preview && url && token && createPortal(
+        <FilePreviewModal
+          file={file}
+          list={[file]}
+          token={token}
+          fileRevision={fileRevision}
+          sourceUrl={url}
+          onSelect={() => {}}
+          onClose={() => setPreview(false)}
+        />,
+        document.body,
+      )}
     </span>
   );
 }

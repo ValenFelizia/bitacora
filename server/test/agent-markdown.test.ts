@@ -3,42 +3,127 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AgentMarkdown } from "../../web/src/agent-markdown";
+import { localFileUrl, markdownFilePath } from "../../web/src/agent-markdown";
 
-function render(text: string) {
-  return renderToStaticMarkup(createElement(AgentMarkdown, { text, workId: "work" }));
+function render(text: string, props: { streaming?: boolean; token?: string; fileRevision?: number } = {}) {
+  return renderToStaticMarkup(createElement(AgentMarkdown, { text, workId: "work", ...props }));
 }
 
-test("assistant messages show the name for Codex file directives and legacy citations", () => {
+test("assistant messages show the file name for Codex directives and legacy citations", () => {
   const html = render([
     'La cotización está en :codex-file-citation{path="C:/Agencia/Venta *Natal*/cotizacion.pdf" purpose="output"}.',
-    'Revisé :codex-file-citation{path="C:\\Agencia\\privado.xlsx" purpose="source" artifact_kind="workbook" sheet="Precios"}.',
+    'Revisé :codex-file-citation{path="C:\\\\Agencia\\\\privado.xlsx" purpose="source" artifact_kind="workbook" sheet="Precios"}.',
     '::codex-inline-vis{file="salida.html" threadId="example"}',
     '::codex-live-vis{path="C:/Agencia/tablero.html" mode="wide"}',
-    '【F:docs/plan.md†L5-L8】',
+    "【F:docs/plan.md†L5-L8】",
     '\uE200visualize\uE202{"path":"C:/Agencia/resumen.html","type":"inline"}\uE201',
     ':codex-file-citation{path="C:/Agencia/incompleto',
   ].join("\n\n"));
   assert.match(html, /La cotización está en <span>cotizacion\.pdf<\/span>\./);
-  for (const name of ["privado.xlsx", "salida.html", "tablero.html", "plan.md", "resumen.html"]) {
+  for (const name of ["privado.xlsx", "salida.html", "tablero.html", "plan.md", "resumen.html", "incompleto"]) {
     assert.ok(html.includes(`<span>${name}</span>`), html);
   }
-  assert.doesNotMatch(html, /codex-|Agencia|incompleto|<a |<button /);
+  assert.doesNotMatch(html, /codex-|Agencia|<a |<button /);
 });
 
-test("local markdown links show only the file name and HTTP links remain external", () => {
+test("a finished message keeps the text around a citation, including broken attributes and emphasis", () => {
   const html = render([
-    "[**Abrir la cotización**](<C:/Agencia/cotización Natal.pdf>)",
-    "[Abrir](C:\\Agencia\\otro.pdf)",
+    'Mirá ::codex-inline-vis{file="salida.html"} acá.',
+    ':codex-file-citation{path="cotizacion.pdf" purpose=} y el resto',
+    ':codex-file-citation{path="C:/Agencia/Venta *Natal*/horario.pdf" !!!} sigue',
+    ':codex-file-citation{path=\'nota.pdf\' purpose=\'output\'} y :codex-file-citation{path="otro.pdf"}',
+    "La salida es a las 10:30.",
+    "Usamos :codex para otra cosa.",
+  ].join("\n\n"));
+  assert.match(html, /Mirá <span>salida\.html<\/span> acá\./);
+  assert.match(html, /<span>cotizacion\.pdf<\/span> y el resto/);
+  assert.match(html, /<span>horario\.pdf<\/span> sigue/);
+  assert.match(html, /<span>nota\.pdf<\/span> y <span>otro\.pdf<\/span>/);
+  assert.match(html, /10:30/);
+  assert.match(html, /Usamos :codex para otra cosa/);
+  assert.doesNotMatch(html, /codex-file|codex-inline|Natal/);
+});
+
+test("streaming hides only a file prefix at the end of the message", () => {
+  for (const partial of [":codex", ":codex-file-cit", "::codex-inl", "【F"]) {
+    const html = render(`Listo ${partial}`, { streaming: true });
+    assert.match(html, /Listo/);
+    assert.doesNotMatch(html, /codex|【/, html);
+  }
+  const html = render('Ya está :codex-file-citation{path="C:/Agencia/cotizacion.pdf"} :codex-file-cit', { streaming: true });
+  assert.match(html, /Ya está <span>cotizacion\.pdf<\/span>/);
+  assert.doesNotMatch(html, /codex/);
+  const kept = render("Listo :codex por ahora", { streaming: true });
+  assert.match(kept, /Listo :codex por ahora/);
+});
+
+test("directives inside code stay as text and a container marker does not swallow the rest", () => {
+  const html = render([
+    "```",
+    ':codex-file-citation{path="secreto.pdf"}',
+    "```",
+    "En línea `:codex-file-citation{path=\"otro.pdf\"}` y sigue.",
+    "Antes",
+    "",
+    ":::",
+    "",
+    "## Después",
+    "",
+    "Texto",
+  ].join("\n"));
+  assert.match(html, /<code>:codex-file-citation\{path=&quot;secreto\.pdf&quot;\}/);
+  assert.match(html, /<code>:codex-file-citation\{path=&quot;otro\.pdf&quot;\}<\/code> y sigue\./);
+  assert.match(html, /Antes/);
+  assert.match(html, /<h2>Después<\/h2>/);
+  assert.match(html, /Texto/);
+  assert.doesNotMatch(html, /<button|secreto\.pdf<\/span>|otro\.pdf<\/span>/);
+});
+
+test("local links keep the written text and add the file name; web addresses stay text", () => {
+  const html = render([
+    "[**Abrir o descargar la cotización de Natal para Flor**](<C:/Agencia/cotización Natal.pdf>)",
+    "[Abrir](C:\\\\Agencia\\\\otro.pdf)",
     "[Abrir](file:///C:/Agencia/cotizaci%C3%B3n%20Flor.pdf)",
     "[Abrir](salida/plan%23A.pdf#page=2)",
     "[Abrir](../fuera.pdf)",
     "[Abrir](salida/falta.pdf)",
     "[Sitio](https://example.test/archivo)",
     "[Inseguro](javascript:alert(1))",
+    "[web](www.agencia.com)",
+    "[En el servidor](file://servidor/compartido/remoto.pdf)",
+    "[Codificado](file:///C%3A/Agencia/cotizacion.pdf)",
+    "[Barras](file:///C:\\Agencia\\cotizacion.pdf)",
   ].join("\n\n"));
-  for (const name of ["cotización Natal.pdf", "otro.pdf", "cotización Flor.pdf", "plan#A.pdf", "fuera.pdf", "falta.pdf"]) {
-    assert.ok(html.includes(`<span>${name}</span>`), html);
+  assert.match(html, /Abrir o descargar la cotización de Natal para Flor/);
+  assert.match(html, /cotización Natal\.pdf/);
+  for (const name of ["otro.pdf", "cotización Flor.pdf", "plan#A.pdf", "fuera.pdf", "falta.pdf", "cotizacion.pdf"]) {
+    assert.ok(html.includes(`>${name}<`), html);
   }
   assert.match(html, /href="https:\/\/example\.test\/archivo" target="_blank" rel="noopener noreferrer">Sitio/);
-  assert.doesNotMatch(html, /Agencia|file:\/\/|javascript:|<button /);
+  assert.match(html, />Inseguro</);
+  assert.match(html, />web</);
+  assert.match(html, />En el servidor</);
+  assert.doesNotMatch(html, /www\.agencia\.com|remoto\.pdf|>servidor<|>Agencia|file:\/\/|javascript:|<button /);
+});
+
+test("a citation inside a link keeps both texts and other directives stay literal", () => {
+  const html = render([
+    '[Ver :codex-file-citation{path="a.pdf"}](https://example.com)',
+    "[Horario :tarde](https://example.com/turno)",
+  ].join("\n\n"));
+  assert.match(html, /href="https:\/\/example\.com"[^>]*>Ver <span>a\.pdf<\/span><\/a>/);
+  assert.match(html, />Horario :tarde<\/a>/);
+  assert.doesNotMatch(html, /codex-/);
+});
+
+test("file URLs are decoded before the drive slash is removed, and a remote host is not a file", () => {
+  assert.equal(localFileUrl("file:///C%3A/Agencia/cotizacion.pdf"), "C:/Agencia/cotizacion.pdf");
+  assert.equal(localFileUrl("file:///C:\\Agencia\\cotizacion.pdf"), "C:\\Agencia\\cotizacion.pdf");
+  assert.equal(localFileUrl("file://localhost/C%3A/Agencia/cotizacion.pdf"), "C:/Agencia/cotizacion.pdf");
+  assert.equal(localFileUrl("file://servidor/Agencia/cotizacion.pdf"), undefined);
+  assert.equal(localFileUrl("file://servidor/"), undefined);
+  assert.equal(markdownFilePath("www.agencia.com"), undefined);
+  assert.equal(markdownFilePath("javascript:alert(1)"), undefined);
+  assert.equal(markdownFilePath("salida/plan%23A.pdf"), "salida/plan#A.pdf");
+  assert.equal(markdownFilePath("C:/Agencia/cotizacion.pdf"), "C:/Agencia/cotizacion.pdf");
 });

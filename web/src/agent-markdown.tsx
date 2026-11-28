@@ -1,30 +1,121 @@
-import { useMemo } from "react";
+import { createContext, useContext, type AnchorHTMLAttributes, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
-import remarkDirective from "remark-directive";
-import { codexFileMarkdown } from "./codex-file-markdown";
+import { codexFileMarkdown, prepareAgentMarkdown } from "./codex-file-markdown";
 import { ReferencedFileCard } from "./files";
 
 const externalLink = /^https?:\/\//i;
 const scheme = /^[a-z][a-z\d+.-]*:/i;
 const drive = /^[a-z]:[\\/]/i;
+const remarkPlugins = [codexFileMarkdown];
+
+type FileContextValue = {
+  workId: string;
+  token?: string;
+  fileRevision?: number;
+  streaming: boolean;
+};
+
+const FileContext = createContext<FileContextValue>({ workId: "", streaming: false });
 
 function decodePath(path: string) {
   try { return decodeURIComponent(path); }
   catch { return path; }
 }
 
-function fileUrlPath(value: string) {
-  const path = value.replace(/^file:\/\/(?:localhost(?=\/)|(?=\/))/i, "")
-    .split(/[?#]/, 1)[0].replace(/^\/(?=[a-z]:\/)/i, "");
-  return decodePath(path);
+export function localFileUrl(value: string) {
+  const bare = value.split(/[?#]/, 1)[0];
+  const match = /^file:\/\/([^/]*)([\s\S]*)$/i.exec(bare);
+  if (!match) return;
+  if (match[1] && match[1].toLowerCase() !== "localhost") return;
+  const path = decodePath(match[2] || "").replace(/^\/(?=[a-z]:[\\/])/i, "");
+  if (!path || /^[\\/]{2}/.test(path)) return;
+  return path;
 }
 
-function markdownFilePath(url: string) {
-  if (/^file:\/\//i.test(url)) return fileUrlPath(url);
+function isLocalFile(path: string) {
+  if (!path || (scheme.test(path) && !drive.test(path))) return false;
+  return drive.test(path) || /[\\/]/.test(path);
+}
+
+export function markdownFilePath(url: string) {
+  if (/^file:\/\//i.test(url)) return localFileUrl(url);
   if (!url || url.startsWith("#")) return;
   const path = decodePath(url.split(/[?#]/, 1)[0]);
-  if (drive.test(path) || !scheme.test(path)) return path;
+  if (!isLocalFile(path)) return;
+  return path;
 }
+
+function fileName(path: string) {
+  return path.split(/[\\/]/).filter(Boolean).at(-1) || "Archivo";
+}
+
+function transformUrl(url: string, key: string, node: { tagName?: string }) {
+  return key === "href" && node.tagName === "a" && markdownFilePath(url) !== undefined
+    ? url
+    : defaultUrlTransform(url);
+}
+
+function FileReference({ path, live = false }: { path: string; live?: boolean }) {
+  const context = useContext(FileContext);
+  if (/^file:\/\//i.test(path)) {
+    const local = localFileUrl(path);
+    if (!local) return <span>{path}</span>;
+    path = local;
+  }
+  const local = !live && isLocalFile(path);
+  const url = local && path && !context.streaming
+    ? `/files?${new URLSearchParams({ work: context.workId, reference: path })}`
+    : undefined;
+  return (
+    <ReferencedFileCard
+      name={fileName(path)}
+      url={url}
+      token={context.token}
+      fileRevision={context.fileRevision}
+    />
+  );
+}
+
+function MarkdownLink({
+  href = "",
+  children,
+}: {
+  href?: string;
+  children?: ReactNode;
+} & AnchorHTMLAttributes<HTMLAnchorElement>) {
+  if (externalLink.test(href)) {
+    return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
+  }
+  const path = markdownFilePath(href);
+  if (!path) return <span>{children}</span>;
+  return (
+    <span>
+      {children}
+      {children ? " " : null}
+      <FileReference path={path} />
+    </span>
+  );
+}
+
+function DirectiveSpan({
+  node,
+  children,
+  ...props
+}: {
+  node?: { properties?: Record<string, unknown> };
+  children?: ReactNode;
+}) {
+  const path = node?.properties?.dataFilePath;
+  if (typeof path !== "string") return <span {...props}>{children}</span>;
+  return <FileReference path={path} live={node?.properties?.dataFileLive === "true" || node?.properties?.dataFileLive === true} />;
+}
+
+const components: Components = {
+  a: ({ node: _, href, children }) => <MarkdownLink href={href}>{children}</MarkdownLink>,
+  span: ({ node, children, ...props }) => (
+    <DirectiveSpan node={node as { properties?: Record<string, unknown> }} {...props}>{children}</DirectiveSpan>
+  ),
+};
 
 export function AgentMarkdown({
   text,
@@ -39,45 +130,18 @@ export function AgentMarkdown({
   fileRevision?: number;
   streaming?: boolean;
 }) {
-  const components = useMemo<Components>(() => {
-    function file(path: string, local = true) {
-      const name = path.split(/[\\/]/).filter(Boolean).at(-1) || "Archivo";
-      const url = local && path && !streaming
-        ? `/files?${new URLSearchParams({ work: workId, reference: path })}`
-        : undefined;
-      return <ReferencedFileCard name={name} url={url} token={token} />;
-    }
-
-    return {
-      a: ({ node: _, href = "", children, ...props }) => {
-        if (externalLink.test(href)) {
-          return <a {...props} href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
-        }
-        const path = markdownFilePath(href);
-        return path === undefined ? <span>{children}</span> : file(path);
-      },
-      span: ({ node, children, ...props }) => {
-        const path = node?.properties.dataFilePath;
-        if (typeof path !== "string") return <span {...props}>{children}</span>;
-        const live = !!node?.properties.dataFileLive;
-        if (/^file:\/\//i.test(path)) return file(fileUrlPath(path), !live);
-        return file(path, !live && (drive.test(path) || !scheme.test(path)));
-      },
-    };
-  }, [fileRevision, streaming, token, workId]);
-
   return (
-    <div className="markdown [overflow-wrap:anywhere]">
-      <ReactMarkdown
-        skipHtml
-        remarkPlugins={[remarkDirective, codexFileMarkdown]}
-        urlTransform={(url, key, node) =>
-          key === "href" && node.tagName === "a" && markdownFilePath(url) !== undefined
-            ? url : defaultUrlTransform(url)}
-        components={components}
-      >
-        {text}
-      </ReactMarkdown>
-    </div>
+    <FileContext.Provider value={{ workId, token, fileRevision, streaming: !!streaming }}>
+      <div className="markdown [overflow-wrap:anywhere]">
+        <ReactMarkdown
+          skipHtml
+          remarkPlugins={remarkPlugins}
+          urlTransform={transformUrl}
+          components={components}
+        >
+          {prepareAgentMarkdown(text, !!streaming)}
+        </ReactMarkdown>
+      </div>
+    </FileContext.Provider>
   );
 }

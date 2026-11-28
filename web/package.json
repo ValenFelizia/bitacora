@@ -16,7 +16,6 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-markdown": "^10.1.0",
-    "remark-directive": "^4.0.0",
     "tailwindcss": "^4.1.17",
     "vite": "^7.2.2"
   },

@@ -34,7 +34,7 @@ export class WorkspaceFiles {
   constructor(readonly root: string, private limits = SCAN_LIMITS, private attachmentIO = { open }) {}
   async initialize() { await mkdir(this.root, { recursive: true }); }
   async safePath(path: string) {
-    if (!path || isAbsolute(path) || path.split(/[\\/]/).some(p => p === '..' || p.startsWith('.') || p === 'node_modules') || path.includes(':')) throw new Error('Invalid file path');
+    if (!path || isAbsolute(path) || path.split(/[\\/]/).some(p => p === '..' || p.startsWith('.') || p.toLowerCase() === 'node_modules') || path.includes(':')) throw new Error('Invalid file path');
     const root = await realpath(this.root);
     const target = await realpath(join(root, path));
     const rel = relative(root, target);

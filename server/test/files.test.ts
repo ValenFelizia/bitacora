@@ -36,7 +36,7 @@ test('attachments validate formats, content, limits and safe unique names withou
     assert.notEqual(refs[0].path, refs[1].path);
     assert.equal(refs[2].name, 'archivo.png');
     assert.deepEqual(await f.files.read(refs[0]), png);
-    for (const path of ['../secret.png', 'C:/secret.png', '/secret.png', 'adjuntos/../secret.png', '.secret/file.png', 'node_modules/file.png']) await assert.rejects(f.files.safePath(path));
+    for (const path of ['../secret.png', 'C:/secret.png', '/secret.png', 'adjuntos/../secret.png', '.secret/file.png', 'node_modules/file.png', 'NODE_MODULES/file.png', 'Node_Modules/file.png']) await assert.rejects(f.files.safePath(path));
     const outside = join(f.dir, 'outside'); await mkdir(outside); await writeFile(join(outside, 'secret.png'), png);
     await symlink(outside, join(f.files.root, 'escape'), 'junction');
     await assert.rejects(f.files.safePath('escape/secret.png'));
@@ -138,7 +138,7 @@ test('HTTP files require session token, local host, allowed origin and registere
       assert.equal(download.status, 200);
       assert.equal(await download.text(), pdf);
     }
-    for (const path of ['missing.pdf', '../outside.pdf', join(f.dir, 'outside.pdf'), 'junction/outside.pdf', 'junction', 'cotización Natal.pdf:stream', '//server/share/outside.pdf']) {
+    for (const path of ['missing.pdf', '../outside.pdf', join(f.dir, 'outside.pdf'), 'junction/outside.pdf', 'junction', 'cotización Natal.pdf:stream', '//server/share/outside.pdf', '\\\\?\\C:\\Windows\\notepad.exe', '\\\\server\\share\\outside.pdf', 'C:archivo.pdf', 'NODE_MODULES/secret.pdf', 'Node_Modules\\secret.pdf', '..\\outside.pdf', 'Salida/..\\..\\outside.pdf']) {
       for (const method of ['HEAD', 'GET']) {
         const unavailable = await fetch(citedFile(path), { method, headers: screenHeaders });
         assert.equal(unavailable.status, 404, path);
@@ -155,4 +155,33 @@ test('HTTP files require session token, local host, allowed origin and registere
     await server.close();
     await f.cleanup();
   }
+});
+
+test('openReference keeps mixed slashes inside the folder and rejects paths that leave it', async () => {
+  const f = await fixture();
+  try {
+    const pdf = '%PDF-1.4\nBitácora';
+    await mkdir(join(f.files.root, 'Salida'));
+    const note = join(f.files.root, 'Salida', 'Nota.pdf');
+    await writeFile(note, pdf);
+    await mkdir(join(f.files.root, 'NODE_MODULES'));
+    await writeFile(join(f.files.root, 'NODE_MODULES', 'secret.pdf'), pdf);
+    for (const target of ['Salida\\Nota.pdf', 'Salida/Nota.pdf', 'salida\\nota.pdf', 'Salida/Notas\\..\\Nota.pdf']) {
+      const opened = await f.files.openReference(target);
+      assert.match(opened.name, /^nota\.pdf$/i, target);
+      assert.equal((await opened.handle.readFile()).toString(), pdf);
+      await opened.handle.close();
+    }
+    for (const target of [
+      `\\\\?\\${note}`,
+      '\\\\servidor\\recurso\\Nota.pdf',
+      '//servidor/recurso/Nota.pdf',
+      'C:archivo.pdf',
+      'c:Nota.pdf',
+      'NODE_MODULES/secret.pdf',
+      'Node_Modules\\secret.pdf',
+      'Salida\\..\\..\\outside.pdf',
+      'Salida/../../outside.pdf',
+    ]) await assert.rejects(() => f.files.openReference(target), target);
+  } finally { await f.cleanup(); }
 });
