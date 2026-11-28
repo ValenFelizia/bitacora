@@ -469,6 +469,10 @@ fn create_job() -> io::Result<OwnedHandle> {
     }
     let job = unsafe { OwnedHandle::from_raw_handle(handle) };
     let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    // Breakaway stays off, so a normal child cannot leave this job. Codex's
+    // elevated sandbox still can: 0.168.0 starts codex-command-runner.exe with
+    // CreateProcessWithLogonW, and the Secondary Logon service places that
+    // process in its own job. The installer hook closes it before copying.
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if unsafe {
         SetInformationJobObject(

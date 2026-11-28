@@ -30,6 +30,7 @@
         "silent": true
       },
       "nsis": {
+        "installerHooks": "installer-hooks.nsh",
         "languages": [
           "Spanish"
         ],
