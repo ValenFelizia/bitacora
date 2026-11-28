@@ -185,3 +185,19 @@ test('openReference keeps mixed slashes inside the folder and rejects paths that
     ]) await assert.rejects(() => f.files.openReference(target), target);
   } finally { await f.cleanup(); }
 });
+
+test('a visible link inside the folder cannot reach hidden files or dependencies', async () => {
+  const f = await fixture();
+  try {
+    for (const hidden of ['.oculto', 'node_modules']) {
+      await mkdir(join(f.files.root, hidden));
+      await writeFile(join(f.files.root, hidden, 'secret.pdf'), '%PDF-1.4');
+    }
+    await symlink(join(f.files.root, '.oculto'), join(f.files.root, 'visible'), 'junction');
+    await symlink(join(f.files.root, 'node_modules'), join(f.files.root, 'libs'), 'junction');
+    for (const target of ['visible/secret.pdf', 'libs\\secret.pdf']) {
+      await assert.rejects(() => f.files.openReference(target), target);
+      await assert.rejects(() => f.files.safePath(target), target);
+    }
+  } finally { await f.cleanup(); }
+});

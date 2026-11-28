@@ -31,23 +31,15 @@ export function localFileUrl(value: string) {
   return path;
 }
 
-function looksLikeWebAddress(path: string) {
-  const first = path.split(/[\\/]/, 1)[0];
-  if (/^www\./i.test(first)) return true;
-  return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|info|travel|ar|uy|cl|br|es)$/i.test(first);
-}
-
-function isLocalFile(path: string) {
-  if (!path || looksLikeWebAddress(path) || (scheme.test(path) && !drive.test(path))) return false;
-  return drive.test(path) || /[\\/]/.test(path);
-}
-
 export function markdownFilePath(url: string) {
-  if (/^file:\/\//i.test(url)) return localFileUrl(url);
-  if (!url || url.startsWith("#")) return;
+  if (/^file:/i.test(url)) return localFileUrl(url);
   const path = decodePath(url.split(/[?#]/, 1)[0]);
-  if (!isLocalFile(path)) return;
-  return path;
+  if (!path || /^(?:www\.|\/\/|\\\\)/i.test(path)) return;
+  if (drive.test(path)) return path;
+  if (scheme.test(path)) return;
+  if (/^\.\.?[\\/]/.test(path) || path.includes("\\")) return path;
+  const last = path.split("/").at(-1) || "";
+  return path.includes("/") && /\.[a-z\d]{1,10}$/i.test(last) ? path : undefined;
 }
 
 function fileName(path: string) {
@@ -64,11 +56,10 @@ function FileReference({ path, live = false }: { path: string; live?: boolean })
   const context = useContext(FileContext);
   if (/^file:\/\//i.test(path)) {
     const local = localFileUrl(path);
-    if (!local) return <span>{path}</span>;
+    if (!local) return <span>{fileName(path)}</span>;
     path = local;
   }
-  const local = !live && isLocalFile(path);
-  const url = local && path && !context.streaming
+  const url = path && !live && !context.streaming
     ? `/files?${new URLSearchParams({ work: context.workId, reference: path })}`
     : undefined;
   return (

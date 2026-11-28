@@ -34,11 +34,12 @@ export class WorkspaceFiles {
   constructor(readonly root: string, private limits = SCAN_LIMITS, private attachmentIO = { open }) {}
   async initialize() { await mkdir(this.root, { recursive: true }); }
   async safePath(path: string) {
-    if (!path || isAbsolute(path) || path.split(/[\\/]/).some(p => p === '..' || p.startsWith('.') || p.toLowerCase() === 'node_modules') || path.includes(':')) throw new Error('Invalid file path');
+    const forbidden = (value: string) => value.split(/[\\/]/).some(p => p === '..' || p.startsWith('.') || p.toLowerCase() === 'node_modules');
+    if (!path || isAbsolute(path) || forbidden(path) || path.includes(':')) throw new Error('Invalid file path');
     const root = await realpath(this.root);
     const target = await realpath(join(root, path));
     const rel = relative(root, target);
-    if (!rel || rel.startsWith('..') || isAbsolute(rel) || !(await lstat(target)).isFile()) throw new Error('File outside workspace');
+    if (!rel || forbidden(rel) || isAbsolute(rel) || !(await lstat(target)).isFile()) throw new Error('File outside workspace');
     return target;
   }
   validate(uploads: Upload[] = []) {

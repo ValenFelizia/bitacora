@@ -320,23 +320,19 @@ export function ReferencedFileCard({
   const [status, setStatus] = useState<"unavailable" | "available" | "downloading">("unavailable");
   const [preview, setPreview] = useState(false);
   const downloadRequest = useRef<AbortController>(null);
-  const downloadedFile = useRef(url);
+
+  useEffect(() => () => {
+    downloadRequest.current?.abort();
+    downloadRequest.current = null;
+    setPreview(false);
+    setStatus("unavailable");
+  }, [url]);
 
   useEffect(() => {
-    const sameFile = downloadedFile.current === url;
-    downloadedFile.current = url;
     if (!url || !token) {
-      downloadRequest.current?.abort();
-      downloadRequest.current = null;
       setPreview(false);
-      setStatus("unavailable");
+      setStatus(current => current === "downloading" ? current : "unavailable");
       return;
-    }
-    if (!sameFile) {
-      downloadRequest.current?.abort();
-      downloadRequest.current = null;
-      setPreview(false);
-      setStatus("unavailable");
     }
     const controller = new AbortController();
     let ignore = false;
@@ -411,6 +407,7 @@ export function ReferencedFileCard({
           token={token}
           fileRevision={fileRevision}
           sourceUrl={url}
+          drawHtml={false}
           onSelect={() => {}}
           onClose={() => setPreview(false)}
         />,
@@ -1427,6 +1424,7 @@ export function FilePreviewModal({
   onSelect,
   onClose,
   sourceUrl,
+  drawHtml = true,
 }: {
   file: FileRef;
   list: FileRef[];
@@ -1436,13 +1434,17 @@ export function FilePreviewModal({
   onSelect: (file: FileRef) => void;
   onClose: () => void;
   sourceUrl?: string;
+  drawHtml?: boolean;
 }) {
   const fetched = useFetchedFile(file, token, fileRevision, sourceUrl);
   const [notice, setNotice] = useState("");
   const image = file.mime.startsWith("image/");
+  const htmlPreview = drawHtml && sourceUrl && /\.html$/i.test(file.name);
+  const drawn = useFetchedFile(htmlPreview ? file : undefined, token, fileRevision, htmlPreview ? sourceUrl + "&preview=1" : undefined);
   const pdf = fetched.blob?.type === "application/pdf";
   const plainText = fetched.blob?.type === "text/plain";
   const index = list.findIndex((f) => f.id === file.id);
+  const previewProblem = drawn.problem || fetched.problem;
 
   useEffect(() => {
     setNotice("");
@@ -1527,17 +1529,17 @@ export function FilePreviewModal({
               sandbox={plainText ? "" : undefined}
               className="h-[68dvh] w-full border-0"
             />
-          ) : fetched.url && image ? (
+          ) : (fetched.url && image) || drawn.url ? (
             <img
-              src={fetched.url}
+              src={drawn.url || fetched.url}
               alt={file.name}
               className="max-h-[65dvh] max-w-full rounded-[3px] object-contain"
             />
           ) : (
             <p className="text-[14px] text-muted">
-              {fetched.missing && !fetched.problem ? "Ya no está disponible."
-                : fetched.loading ? "Cargando…"
-                : fetched.problem || "Descargalo para verlo."}
+              {fetched.missing && !previewProblem ? "Ya no está disponible."
+                 : fetched.loading || drawn.loading ? "Cargando…"
+                : previewProblem || "Descargalo para verlo."}
             </p>
           )}
         </div>

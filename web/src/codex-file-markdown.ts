@@ -1,43 +1,54 @@
-import type { Parent, Root, RootContent, Text } from "mdast";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import type { Nodes, Parent, Root, RootContent, Text } from "mdast";
 
-const directiveNames = ["codex-file-citation", "codex-inline-vis", "codex-live-vis"];
-const legacyCitation = /^【(F:[^†】\n]+|(?:[A-Za-z]:[\\/]|\/)[^†】\n]+)†L\d+(?:-L\d+)?】/;
-const legacyVisual = /^\uE200visualize\uE202([^\uE201]*)\uE201/;
+const names = ["codex-file-citation", "codex-inline-vis", "codex-live-vis"];
+const name = names.join("|");
+const directive = new RegExp(`:{1,3}(?:${name})\\{([^{}\\r\\n]*)\\}`, "y");
+const brokenDirective = new RegExp(
+  `:{1,3}(?:${name})\\{[^{}\\r\\n]*?\\b(?:path|file)\\s*=\\s*(?:"([^"\\r\\n]*)(?:"|$)|'([^'\\r\\n]*)(?:'|$))(?:\\s+[\\w-]+\\s*=\\s*(?:"[^"\\r\\n]*"|'[^'\\r\\n]*'))*`,
+  "y",
+);
+const attribute = /([A-Za-z_][\w-]*)\s*=\s*(?:"((?:\\["\\]|[^"])*)"|'((?:\\['\\]|[^'])*)'|([^\s"']+))/g;
+const legacyCitation = /【(F:[^†】\r\n]+|(?:[A-Za-z]:[\\/]|\/)[^†】\r\n]+)†L\d+(?:-L\d+)?】/y;
+const legacyVisual = /\uE200visualize\uE202([^\uE201]*)\uE201/y;
+const unfinishedDirective = /:{1,3}([\w-]*)(\{[^{}]*)?$/y;
+const unfinishedLegacy = /(?:【(?:F|[A-Za-z]:[\\/]|\/)[^】]*|\uE200visualize(?:\uE202[^\uE201]*)?)$/y;
 const markerPattern = /\uE000(\d+)\uE001/g;
 const punctuation = /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
+const literalNodes = new Set(["code", "inlineCode", "html"]);
 
-type ScanHit = { end: number; path?: string; live?: boolean; hide?: boolean };
-type FileMark = { path: string; live: boolean; raw: string };
+type FileMark = { path: string; live: boolean };
+type Hit = FileMark & { end: number };
 
-function isCodexPrefix(name: string) {
-  return name.startsWith("codex") && directiveNames.some(entry => entry.startsWith(name));
+function sticky(pattern: RegExp, source: string, index: number) {
+  pattern.lastIndex = index;
+  return pattern.exec(source);
 }
 
-function lineStart(source: string, index: number) {
-  return index === 0 || source[index - 1] === "\n";
-}
-
-function codeEnd(source: string, index: number) {
-  if (lineStart(source, index)) {
-    const fence = /^( {0,3})(`{3,}|~{3,})[^\n]*\n/.exec(source.slice(index));
-    if (fence) {
-      const tick = fence[2][0];
-      const restStart = index + fence[0].length;
-      const close = new RegExp(`^ {0,3}${tick}{${fence[2].length},}[ \\t]*$`, "m");
-      const found = close.exec(source.slice(restStart));
-      if (!found) return source.length;
-      let end = restStart + found.index + found[0].length;
-      if (source[end] === "\n") end += 1;
-      return end;
+function literalRanges(source: string) {
+  const ranges: Array<[number, number]> = [];
+  const visit = (node: Nodes) => {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (literalNodes.has(node.type) && start !== undefined && end !== undefined) {
+      ranges.push([start, end]);
+      return;
     }
-    if (/^ {0,3}`{3,}/.test(source.slice(index)) && !source.slice(index).includes("\n")) return source.length;
+    if ("children" in node) for (const child of node.children) visit(child);
+  };
+  visit(fromMarkdown(source));
+  return ranges;
+}
+
+function unfinished(source: string, index: number) {
+  const partial = sticky(unfinishedDirective, source, index);
+  if (partial) {
+    const [, written, brace] = partial;
+    return brace === undefined
+      ? written.startsWith("codex") && names.some(entry => entry.startsWith(written))
+      : names.includes(written);
   }
-  if (source[index] !== "`") return;
-  const ticks = /^`+/.exec(source.slice(index));
-  if (!ticks || (ticks[0].length >= 3 && lineStart(source, index))) return;
-  const end = source.indexOf(ticks[0], index + ticks[0].length);
-  if (end === -1) return;
-  return end + ticks[0].length;
+  return !!sticky(unfinishedLegacy, source, index);
 }
 
 function visualizationPath(value: string) {
@@ -52,149 +63,62 @@ function visualizationPath(value: string) {
   return "";
 }
 
-function legacyAt(source: string, index: number, streaming: boolean): ScanHit | undefined {
-  if (!source.startsWith("【", index) && !source.startsWith("\uE200", index)) return;
-  const rest = source.slice(index);
-  const citation = legacyCitation.exec(rest);
-  if (citation) {
-    return { end: index + citation[0].length, path: citation[1].replace(/^F:/i, "").trim() };
-  }
-  const visual = legacyVisual.exec(rest);
+function fileAt(source: string, index: number): Hit | undefined {
+  const citation = sticky(legacyCitation, source, index);
+  if (citation) return { end: index + citation[0].length, path: citation[1].replace(/^F:/i, "").trim(), live: false };
+  const visual = sticky(legacyVisual, source, index);
   if (visual) {
     const path = visualizationPath(visual[1]);
-    if (path === undefined) return;
-    return { end: index + visual[0].length, path };
+    return path === undefined ? undefined : { end: index + visual[0].length, path, live: false };
   }
-  if (!streaming) return;
-  if (/^【F[^】\n]*$/.test(rest) || /^【(?:[A-Za-z]:[\\/]|\/)[^】\n]*$/.test(rest) || /^\uE200visualize(?:\uE202[^\uE201\n]*)?$/.test(rest)) {
-    return { end: source.length, hide: true };
-  }
-}
-
-function parseAttributes(source: string, open: number) {
-  const limit = source.indexOf("\n", open);
-  const lineEnd = limit === -1 ? source.length : limit;
-  let index = open + 1;
-  const attrs: Record<string, string> = {};
-  while (index < lineEnd) {
-    while (source[index] === " " || source[index] === "\t") index += 1;
-    if (source[index] === "}") return { attrs, end: index + 1 };
-    const key = /^[A-Za-z_][\w-]*/.exec(source.slice(index));
-    if (!key) return;
-    index += key[0].length;
-    while (source[index] === " " || source[index] === "\t") index += 1;
-    if (source[index] !== "=") {
-      attrs[key[0]] = "";
-      continue;
+  const complete = sticky(directive, source, index);
+  if (complete) {
+    const attrs: Record<string, string> = {};
+    for (const [, key, double, single, bare] of complete[1].matchAll(attribute)) {
+      attrs[key] = (double ?? single)?.replace(/\\(["'\\])/g, "$1") ?? bare;
     }
-    index += 1;
-    while (source[index] === " " || source[index] === "\t") index += 1;
-    const quote = source[index];
-    if (quote === "\"" || quote === "'") {
-      index += 1;
-      let value = "";
-      let closed = false;
-      while (index < lineEnd) {
-        if (source[index] === "\\" && index + 1 < lineEnd && (source[index + 1] === quote || source[index + 1] === "\\")) {
-          value += source[index + 1];
-          index += 2;
-          continue;
-        }
-        if (source[index] === quote) {
-          closed = true;
-          index += 1;
-          break;
-        }
-        value += source[index];
-        index += 1;
-      }
-      if (!closed) return;
-      attrs[key[0]] = value;
-      continue;
-    }
-    const unquoted = /^[^\s}"']*/.exec(source.slice(index));
-    attrs[key[0]] = unquoted?.[0] ?? "";
-    index += unquoted?.[0].length ?? 0;
+    const path = (attrs.path ?? attrs.file)?.trim();
+    return path ? { end: index + complete[0].length, path, live: attrs.mode === "live" } : undefined;
   }
-}
-
-function salvage(source: string, brace: number, streaming: boolean): ScanHit | undefined {
-  const lineBreak = source.indexOf("\n", brace);
-  const lineEnd = lineBreak === -1 ? source.length : lineBreak;
-  const region = source.slice(brace, lineEnd);
-  if (streaming && !region.includes("}")) return { end: source.length, hide: true };
-  const quoted = /(?:^|[\s{])(?:path|file)\s*=\s*("([^"]*)"|'([^']*)')/i.exec(region);
-  if (quoted) {
-    const path = (quoted[2] ?? quoted[3] ?? "").trim();
-    if (!path) return;
-    let end = brace + quoted.index + quoted[0].length;
-    const close = source.indexOf("}", end);
-    if (close !== -1 && close < lineEnd) end = close + 1;
-    return { end, path, live: /\bmode\s*=\s*(?:"live"|'live'|live)\b/.test(region) };
-  }
-  const opened = /(?:^|[\s{])(?:path|file)\s*=\s*(["'])/i.exec(region);
-  if (opened && lineBreak === -1) {
-    const path = region.slice(opened.index + opened[0].length).trim();
-    if (streaming) return { end: source.length, hide: true };
-    if (path) return { end: source.length, path };
-  }
-  if (streaming && lineBreak === -1) return { end: source.length, hide: true };
-}
-
-function directiveAt(source: string, index: number, streaming: boolean): ScanHit | undefined {
-  if (source[index] !== ":" || source.startsWith(":::", index)) return;
-  const colons = source[index + 1] === ":" ? 2 : 1;
-  const nameMatch = /^[A-Za-z][\w-]*/.exec(source.slice(index + colons));
-  const name = nameMatch?.[0] ?? "";
-  let cursor = index + colons + name.length;
-  while (source[cursor] === " " || source[cursor] === "\t") cursor += 1;
-  if (!directiveNames.includes(name)) {
-    const tail = source.slice(index);
-    const partial = cursor === source.length || (source[cursor] === "{" && !tail.includes("}"));
-    if (streaming && partial && isCodexPrefix(name) && !tail.includes("\n")) return { end: source.length, hide: true };
-    return;
-  }
-  if (source[cursor] !== "{") {
-    if (streaming && cursor === source.length) return { end: source.length, hide: true };
-    return;
-  }
-  const parsed = parseAttributes(source, cursor);
-  if (parsed) {
-    const path = (parsed.attrs.path ?? parsed.attrs.file)?.trim();
-    if (!path) return;
-    return { end: parsed.end, path, live: parsed.attrs.mode === "live" };
-  }
-  return salvage(source, cursor, streaming);
+  const broken = sticky(brokenDirective, source, index);
+  const path = (broken?.[1] ?? broken?.[2])?.trim();
+  if (!broken || !path) return;
+  return { end: index + broken[0].length, path, live: /\bmode\s*=\s*["']live["']/.test(broken[0]) };
 }
 
 export function prepareAgentMarkdown(text: string, streaming = false) {
-  const source = text.replace(/[]/g, "");
+  const source = text.replace(/[\uE000\uE001]/g, "");
+  const literal = literalRanges(source);
+  const lastLine = Math.max(source.lastIndexOf("\n"), source.lastIndexOf("\r")) + 1;
   const marks: FileMark[] = [];
   let result = "";
   let index = 0;
+  let next = 0;
   while (index < source.length) {
-    const skipCode = codeEnd(source, index);
-    if (skipCode !== undefined) {
-      result += source.slice(index, skipCode);
-      index = skipCode;
+    while (next < literal.length && literal[next][1] <= index) next += 1;
+    const [literalStart, literalEnd] = literal[next] ?? [source.length, source.length];
+    if (literalStart <= index) {
+      result += source.slice(index, literalEnd);
+      index = literalEnd;
       continue;
     }
-    if (source[index] === "\\" && punctuation.test(source[index + 1] ?? "")) {
+    const char = source[index];
+    if (char === "\\" && punctuation.test(source[index + 1] ?? "")) {
       result += source.slice(index, index + 2);
       index += 2;
       continue;
     }
-    const legacy = legacyAt(source, index, streaming);
-    const directive = legacy ? undefined : directiveAt(source, index, streaming);
-    const hit = legacy ?? directive;
-    if (hit?.hide) break;
-    if (hit?.path !== undefined) {
-      marks.push({ path: hit.path, live: !!hit.live, raw: source.slice(index, hit.end) });
-      result += `\uE000${marks.length - 1}\uE001`;
-      index = hit.end;
-      continue;
+    if (char === ":" || char === "【" || char === "\uE200") {
+      if (streaming && index >= lastLine && unfinished(source, index)) break;
+      const hit = fileAt(source, index);
+      if (hit && hit.end <= literalStart) {
+        marks.push({ path: hit.path, live: hit.live });
+        result += `\uE000${marks.length - 1}\uE001`;
+        index = hit.end;
+        continue;
+      }
     }
-    result += source[index];
+    result += char;
     index += 1;
   }
   return { text: result, marks };
@@ -215,14 +139,6 @@ function fileName(path: string) {
   return path.split(/[\\/]/).filter(Boolean).at(-1) || "Archivo";
 }
 
-function applyMark(value: string, marks: FileMark[], mode: "raw" | "name") {
-  return value.replace(markerPattern, (whole, index) => {
-    const mark = marks[Number(index)];
-    if (!mark) return whole;
-    return mode === "raw" ? mark.raw : fileName(mark.path);
-  });
-}
-
 function isReference(node: RootContent) {
   return node.type === "text" && (node.data as { hName?: string } | undefined)?.hName === "span";
 }
@@ -238,7 +154,7 @@ function splitMarkers(value: string, marks: FileMark[]): RootContent[] {
     last = start + match[0].length;
   }
   if (last < value.length) nodes.push({ type: "text", value: value.slice(last) });
-  return nodes.length ? nodes : [{ type: "text", value }];
+  return nodes;
 }
 
 function takeReferences(node: Parent): RootContent[] {
@@ -263,22 +179,15 @@ function expand(node: Parent, marks: FileMark[]) {
       children.push(...splitMarkers(child.value, marks));
       continue;
     }
-    if (child.type === "inlineCode" || child.type === "code") {
-      child.value = applyMark(child.value, marks, "raw");
-      children.push(child);
-      continue;
-    }
-    if (child.type === "image") {
-      if (child.alt) child.alt = applyMark(child.alt, marks, "name");
-      children.push(child);
-      continue;
+    if (child.type === "image" && child.alt) {
+      child.alt = child.alt.replace(markerPattern, (whole, at) => {
+        const mark = marks[Number(at)];
+        return mark ? fileName(mark.path) : whole;
+      });
     }
     if ("children" in child) expand(child as Parent, marks);
-    if (child.type === "link") {
-      children.push(child, ...takeReferences(child));
-      continue;
-    }
     children.push(child);
+    if (child.type === "link") children.push(...takeReferences(child));
   }
   node.children = children;
 }

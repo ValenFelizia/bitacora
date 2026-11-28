@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AgentMarkdown } from "../../web/src/agent-markdown";
 import { localFileUrl, markdownFilePath } from "../../web/src/agent-markdown";
+import { prepareAgentMarkdown } from "../../web/src/codex-file-markdown";
 
 function render(text: string, props: { streaming?: boolean; token?: string; fileRevision?: number } = {}) {
   return renderToStaticMarkup(createElement(AgentMarkdown, { text, workId: "work", ...props }));
@@ -88,7 +89,74 @@ test("indented code and an image alt do not show an internal marker", () => {
   ].join("\n"));
   assert.match(html, /<code>:codex-file-citation\{path=&quot;ind\.pdf&quot;\}/);
   assert.match(html, /alt="ind\.pdf"/);
-  assert.doesNotMatch(html, /5b30|\\uE000/);
+  assert.doesNotMatch(html, /5b30|\uE000|\uE001/);
+});
+
+test("a broken directive on an earlier line does not hide what already arrived", () => {
+  const html = render(':codex-file-citation{path="a.pdf"\n\nPárrafo siguiente que ya llegó.', { streaming: true });
+  assert.match(html, /Párrafo siguiente que ya llegó\./);
+  assert.match(html, />a\.pdf</);
+  assert.doesNotMatch(html, /codex-/);
+});
+
+test("a broken directive keeps the agent text and never takes another directive's brace or mode", () => {
+  const prepared = prepareAgentMarkdown(':codex-file-citation{path="a.pdf" texto del agente :codex-live-vis{path="b.html" mode="live"}');
+  assert.deepEqual(prepared.marks.map(mark => [mark.path, mark.live]), [["a.pdf", false], ["b.html", true]]);
+  assert.equal(prepared.text, "\uE0000\uE001 texto del agente \uE0001\uE001");
+  const html = render(':codex-file-citation{path="a.pdf" texto del agente :codex-file-citation{path="b.pdf"}');
+  assert.match(html, /<span>a\.pdf<\/span> texto del agente <span>b\.pdf<\/span>/);
+  const unclosed = render(':codex-file-citation{path="a.pdf" sin cerrar y sigue el texto\n\nOtro párrafo');
+  assert.match(unclosed, /<span>a\.pdf<\/span> sin cerrar y sigue el texto/);
+  assert.match(unclosed, /Otro párrafo/);
+});
+
+test("a container directive does not leave a colon behind", () => {
+  const html = render(':::codex-file-citation{path="a.pdf"}');
+  assert.match(html, /<p><span>a\.pdf<\/span><\/p>/);
+});
+
+test("code decided by the markdown reader stays literal with CRLF, tabs and backtick runs", () => {
+  const html = render([
+    "```\r\n:codex-file-citation{path=\"crlf.pdf\"}\r\n```",
+    "\t:codex-file-citation{path=\"tab.pdf\"}",
+    "````\n```\n:codex-file-citation{path=\"anidado.pdf\"}\n```\n````",
+    "`` a ``` :codex-file-citation{path=\"largo.pdf\"} ``",
+    "Fuera `a`` :codex-file-citation{path=\"fuera.pdf\"}",
+    "~~~\n:codex-file-citation{path=\"tilde.pdf\"}",
+  ].join("\r\n\r\n"));
+  for (const name of ["crlf.pdf", "tab.pdf", "anidado.pdf", "largo.pdf", "tilde.pdf"]) {
+    assert.ok(html.includes(`path=&quot;${name}&quot;`), name);
+    assert.ok(!html.includes(`<span>${name}</span>`), name);
+  }
+  assert.match(html, /<span>fuera\.pdf<\/span>/);
+});
+
+test("windows paths with backslashes show the file name in directives and links", () => {
+  const html = render([
+    String.raw`:codex-file-citation{path="salida\sub\cot.pdf"}`,
+    String.raw`[Abrir](salida\nota.pdf)`,
+    String.raw`[Abrir](.\plan.pdf)`,
+  ].join("\n\n"));
+  for (const name of ["cot.pdf", "nota.pdf", "plan.pdf"]) assert.ok(html.includes(`>${name}<`), html);
+});
+
+test("a markdown link is a file only when it looks like one", () => {
+  for (const path of [
+    "natal.br/cotizacion.pdf",
+    "C:/Agencia/a.pdf",
+    "./cotizacion.pdf",
+    "../cotizacion.pdf",
+    String.raw`salida\cotizacion.pdf`,
+    "salida/plan.pdf",
+  ]) assert.equal(markdownFilePath(path), path, path);
+  for (const path of [
+    "aeromexico.mx/vuelos",
+    "//agencia.com/ofertas",
+    String.raw`\\servidor\recurso\a.pdf`,
+    "www.agencia.com/folleto.pdf",
+    "cotizacion.pdf",
+    "mailto:fer@agencia.com",
+  ]) assert.equal(markdownFilePath(path), undefined, path);
 });
 
 test("directives inside code stay as text and a container marker does not swallow the rest", () => {
