@@ -55,6 +55,40 @@ test("streaming hides only a file prefix at the end of the message", () => {
   assert.doesNotMatch(html, /codex/);
   const kept = render("Listo :codex por ahora", { streaming: true });
   assert.match(kept, /Listo :codex por ahora/);
+  const open = render('Ver :codex-file-citation{path="C:/a/b.pdf" mode="li', { streaming: true });
+  assert.match(open, /Ver/);
+  assert.doesNotMatch(open, /b\.pdf|mode=/);
+  const paragraph = render("Listo\n\n【F\n\nSigue el párrafo.", { streaming: true });
+  assert.match(paragraph, /Listo/);
+  assert.match(paragraph, /Sigue el párrafo/);
+});
+
+test("windows paths keep a single backslash", () => {
+  const html = render([
+    String.raw`:codex-file-citation{path="C:\Users\Fer\cotizacion.pdf"}`,
+    String.raw`:codex-file-citation{path="salida\cot.pdf"}`,
+  ].join("\n\n"));
+  assert.match(html, />cotizacion\.pdf</);
+  assert.match(html, />cot\.pdf</);
+  assert.doesNotMatch(html, /C:Users|salidacot/);
+});
+
+test("an escaped directive stays as text", () => {
+  const html = render(String.raw`Texto \:codex-file-citation{path="a.pdf"} sigue`);
+  assert.match(html, /:codex-file-citation\{path=&quot;a\.pdf&quot;\}/);
+  assert.doesNotMatch(html, />a\.pdf</);
+  assert.doesNotMatch(html, /\\/);
+});
+
+test("indented code and an image alt do not show an internal marker", () => {
+  const html = render([
+    '    :codex-file-citation{path="ind.pdf"}',
+    "",
+    '![:codex-file-citation{path="ind.pdf"}](x.png)',
+  ].join("\n"));
+  assert.match(html, /<code>:codex-file-citation\{path=&quot;ind\.pdf&quot;\}/);
+  assert.match(html, /alt="ind\.pdf"/);
+  assert.doesNotMatch(html, /5b30|\\uE000/);
 });
 
 test("directives inside code stay as text and a container marker does not swallow the rest", () => {
@@ -90,6 +124,8 @@ test("local links keep the written text and add the file name; web addresses sta
     "[Sitio](https://example.test/archivo)",
     "[Inseguro](javascript:alert(1))",
     "[web](www.agencia.com)",
+    "[web](www.agencia.com/precios)",
+    "[sitio](agencia.com/ofertas)",
     "[En el servidor](file://servidor/compartido/remoto.pdf)",
     "[Codificado](file:///C%3A/Agencia/cotizacion.pdf)",
     "[Barras](file:///C:\\Agencia\\cotizacion.pdf)",
@@ -102,6 +138,8 @@ test("local links keep the written text and add the file name; web addresses sta
   assert.match(html, /href="https:\/\/example\.test\/archivo" target="_blank" rel="noopener noreferrer">Sitio/);
   assert.match(html, />Inseguro</);
   assert.match(html, />web</);
+  assert.match(html, />sitio</);
+  assert.doesNotMatch(html, />precios<|>ofertas</);
   assert.match(html, />En el servidor</);
   assert.doesNotMatch(html, /www\.agencia\.com|remoto\.pdf|>servidor<|>Agencia|file:\/\/|javascript:|<button /);
 });
@@ -111,7 +149,8 @@ test("a citation inside a link keeps both texts and other directives stay litera
     '[Ver :codex-file-citation{path="a.pdf"}](https://example.com)',
     "[Horario :tarde](https://example.com/turno)",
   ].join("\n\n"));
-  assert.match(html, /href="https:\/\/example\.com"[^>]*>Ver <span>a\.pdf<\/span><\/a>/);
+  assert.match(html, /<a href="https:\/\/example\.com"[^>]*>Ver <\/a><span>a\.pdf<\/span>/);
+  assert.doesNotMatch(html, /<a[^>]*>[^<]*<span>a\.pdf<\/span><\/a>/);
   assert.match(html, />Horario :tarde<\/a>/);
   assert.doesNotMatch(html, /codex-/);
 });
@@ -123,6 +162,9 @@ test("file URLs are decoded before the drive slash is removed, and a remote host
   assert.equal(localFileUrl("file://servidor/Agencia/cotizacion.pdf"), undefined);
   assert.equal(localFileUrl("file://servidor/"), undefined);
   assert.equal(markdownFilePath("www.agencia.com"), undefined);
+  assert.equal(markdownFilePath("www.agencia.com/precios"), undefined);
+  assert.equal(markdownFilePath("agencia.com/ofertas"), undefined);
+  assert.equal(markdownFilePath("salida/plan.pdf"), "salida/plan.pdf");
   assert.equal(markdownFilePath("javascript:alert(1)"), undefined);
   assert.equal(markdownFilePath("salida/plan%23A.pdf"), "salida/plan#A.pdf");
   assert.equal(markdownFilePath("C:/Agencia/cotizacion.pdf"), "C:/Agencia/cotizacion.pdf");

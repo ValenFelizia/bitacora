@@ -3,9 +3,11 @@ import type { Parent, Root, RootContent, Text } from "mdast";
 const directiveNames = ["codex-file-citation", "codex-inline-vis", "codex-live-vis"];
 const legacyCitation = /^【(F:[^†】\n]+|(?:[A-Za-z]:[\\/]|\/)[^†】\n]+)†L\d+(?:-L\d+)?】/;
 const legacyVisual = /^\uE200visualize\uE202([^\uE201]*)\uE201/;
-const markerPattern = /\uE000([0-9a-f]+)\uE001/g;
+const markerPattern = /\uE000(\d+)\uE001/g;
+const punctuation = /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
 
 type ScanHit = { end: number; path?: string; live?: boolean; hide?: boolean };
+type FileMark = { path: string; live: boolean; raw: string };
 
 function isCodexPrefix(name: string) {
   return name.startsWith("codex") && directiveNames.some(entry => entry.startsWith(name));
@@ -64,7 +66,7 @@ function legacyAt(source: string, index: number, streaming: boolean): ScanHit | 
     return { end: index + visual[0].length, path };
   }
   if (!streaming) return;
-  if (/^【F[^】]*$/.test(rest) || /^【(?:[A-Za-z]:[\\/]|\/)[^】]*$/.test(rest) || /^\uE200visualize(?:\uE202[^\uE201]*)?$/.test(rest)) {
+  if (/^【F[^】\n]*$/.test(rest) || /^【(?:[A-Za-z]:[\\/]|\/)[^】\n]*$/.test(rest) || /^\uE200visualize(?:\uE202[^\uE201\n]*)?$/.test(rest)) {
     return { end: source.length, hide: true };
   }
 }
@@ -93,7 +95,7 @@ function parseAttributes(source: string, open: number) {
       let value = "";
       let closed = false;
       while (index < lineEnd) {
-        if (source[index] === "\\" && index + 1 < lineEnd) {
+        if (source[index] === "\\" && index + 1 < lineEnd && (source[index + 1] === quote || source[index + 1] === "\\")) {
           value += source[index + 1];
           index += 2;
           continue;
@@ -120,6 +122,7 @@ function salvage(source: string, brace: number, streaming: boolean): ScanHit | u
   const lineBreak = source.indexOf("\n", brace);
   const lineEnd = lineBreak === -1 ? source.length : lineBreak;
   const region = source.slice(brace, lineEnd);
+  if (streaming && !region.includes("}")) return { end: source.length, hide: true };
   const quoted = /(?:^|[\s{])(?:path|file)\s*=\s*("([^"]*)"|'([^']*)')/i.exec(region);
   if (quoted) {
     const path = (quoted[2] ?? quoted[3] ?? "").trim();
@@ -161,36 +164,11 @@ function directiveAt(source: string, index: number, streaming: boolean): ScanHit
     if (!path) return;
     return { end: parsed.end, path, live: parsed.attrs.mode === "live" };
   }
-  const recovered = salvage(source, cursor, streaming);
-  if (!recovered) return;
-  return { ...recovered, end: recovered.end };
-}
-
-function marker(path: string, live: boolean) {
-  const bytes = new TextEncoder().encode(JSON.stringify([live ? 1 : 0, path]));
-  let hex = "";
-  for (const byte of bytes) hex += byte.toString(16).padStart(2, "0");
-  return `\uE000${hex}\uE001`;
-}
-
-function readMarker(hex: string) {
-  if (!hex || hex.length % 2) return;
-  const bytes = new Uint8Array(hex.length / 2);
-  for (let index = 0; index < bytes.length; index += 1) {
-    const value = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16);
-    if (Number.isNaN(value)) return;
-    bytes[index] = value;
-  }
-  try {
-    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
-    if (!Array.isArray(parsed) || typeof parsed[1] !== "string") return;
-    return { live: parsed[0] === 1, path: parsed[1] };
-  } catch {
-    return;
-  }
+  return salvage(source, cursor, streaming);
 }
 
 export function prepareAgentMarkdown(source: string, streaming = false) {
+  const marks: FileMark[] = [];
   let result = "";
   let index = 0;
   while (index < source.length) {
@@ -200,19 +178,25 @@ export function prepareAgentMarkdown(source: string, streaming = false) {
       index = skipCode;
       continue;
     }
+    if (source[index] === "\\" && punctuation.test(source[index + 1] ?? "")) {
+      result += source[index + 1];
+      index += 2;
+      continue;
+    }
     const legacy = legacyAt(source, index, streaming);
     const directive = legacy ? undefined : directiveAt(source, index, streaming);
     const hit = legacy ?? directive;
     if (hit?.hide) break;
     if (hit?.path !== undefined) {
-      result += marker(hit.path, !!hit.live);
+      marks.push({ path: hit.path, live: !!hit.live, raw: source.slice(index, hit.end) });
+      result += `\uE000${marks.length - 1}\uE001`;
       index = hit.end;
       continue;
     }
     result += source[index];
     index += 1;
   }
-  return result;
+  return { text: result, marks };
 }
 
 function reference(path: string, live: boolean): Text {
@@ -226,35 +210,80 @@ function reference(path: string, live: boolean): Text {
   };
 }
 
-function splitMarkers(value: string): RootContent[] {
+function fileName(path: string) {
+  return path.split(/[\\/]/).filter(Boolean).at(-1) || "Archivo";
+}
+
+function applyMark(value: string, marks: FileMark[], mode: "raw" | "name") {
+  return value.replace(markerPattern, (whole, index) => {
+    const mark = marks[Number(index)];
+    if (!mark) return whole;
+    return mode === "raw" ? mark.raw : fileName(mark.path);
+  });
+}
+
+function isReference(node: RootContent) {
+  return node.type === "text" && (node.data as { hName?: string } | undefined)?.hName === "span";
+}
+
+function splitMarkers(value: string, marks: FileMark[]): RootContent[] {
   const nodes: RootContent[] = [];
   let last = 0;
   for (const match of value.matchAll(markerPattern)) {
     const start = match.index ?? 0;
     if (start > last) nodes.push({ type: "text", value: value.slice(last, start) });
-    const decoded = readMarker(match[1]);
-    nodes.push(decoded ? reference(decoded.path, decoded.live) : { type: "text", value: match[0] });
+    const mark = marks[Number(match[1])];
+    nodes.push(mark ? reference(mark.path, mark.live) : { type: "text", value: match[0] });
     last = start + match[0].length;
   }
   if (last < value.length) nodes.push({ type: "text", value: value.slice(last) });
   return nodes.length ? nodes : [{ type: "text", value }];
 }
 
-function expand(node: Parent) {
+function takeReferences(node: Parent): RootContent[] {
+  const lifted: RootContent[] = [];
+  const kept: RootContent[] = [];
+  for (const item of node.children) {
+    if (isReference(item)) {
+      lifted.push(item);
+      continue;
+    }
+    if ("children" in item) lifted.push(...takeReferences(item as Parent));
+    kept.push(item);
+  }
+  node.children = kept;
+  return lifted;
+}
+
+function expand(node: Parent, marks: FileMark[]) {
   const children: RootContent[] = [];
   for (const child of node.children) {
     if (child.type === "text") {
-      children.push(...splitMarkers(child.value));
+      children.push(...splitMarkers(child.value, marks));
       continue;
     }
-    if ("children" in child) expand(child as Parent);
+    if (child.type === "inlineCode" || child.type === "code") {
+      child.value = applyMark(child.value, marks, "raw");
+      children.push(child);
+      continue;
+    }
+    if (child.type === "image") {
+      if (child.alt) child.alt = applyMark(child.alt, marks, "name");
+      children.push(child);
+      continue;
+    }
+    if ("children" in child) expand(child as Parent, marks);
+    if (child.type === "link") {
+      children.push(child, ...takeReferences(child));
+      continue;
+    }
     children.push(child);
   }
   node.children = children;
 }
 
-export function codexFileMarkdown() {
-  return (tree: Root) => {
-    expand(tree);
+export function codexFileMarkdown(marks: FileMark[]) {
+  return () => (tree: Root) => {
+    expand(tree, marks);
   };
 }

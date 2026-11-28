@@ -6,7 +6,6 @@ import { ReferencedFileCard } from "./files";
 const externalLink = /^https?:\/\//i;
 const scheme = /^[a-z][a-z\d+.-]*:/i;
 const drive = /^[a-z]:[\\/]/i;
-const remarkPlugins = [codexFileMarkdown];
 
 type FileContextValue = {
   workId: string;
@@ -32,8 +31,14 @@ export function localFileUrl(value: string) {
   return path;
 }
 
+function looksLikeWebAddress(path: string) {
+  const first = path.split(/[\\/]/, 1)[0];
+  if (/^www\./i.test(first)) return true;
+  return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/i.test(first);
+}
+
 function isLocalFile(path: string) {
-  if (!path || (scheme.test(path) && !drive.test(path))) return false;
+  if (!path || looksLikeWebAddress(path) || (scheme.test(path) && !drive.test(path))) return false;
   return drive.test(path) || /[\\/]/.test(path);
 }
 
@@ -130,16 +135,17 @@ export function AgentMarkdown({
   fileRevision?: number;
   streaming?: boolean;
 }) {
+  const prepared = prepareAgentMarkdown(text, !!streaming);
   return (
     <FileContext.Provider value={{ workId, token, fileRevision, streaming: !!streaming }}>
       <div className="markdown [overflow-wrap:anywhere]">
         <ReactMarkdown
           skipHtml
-          remarkPlugins={remarkPlugins}
+          remarkPlugins={[codexFileMarkdown(prepared.marks)]}
           urlTransform={transformUrl}
           components={components}
         >
-          {prepareAgentMarkdown(text, !!streaming)}
+          {prepared.text}
         </ReactMarkdown>
       </div>
     </FileContext.Provider>

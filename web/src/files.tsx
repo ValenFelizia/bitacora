@@ -320,11 +320,11 @@ export function ReferencedFileCard({
   const [status, setStatus] = useState<"unavailable" | "available" | "downloading">("unavailable");
   const [preview, setPreview] = useState(false);
   const downloadRequest = useRef<AbortController>(null);
-  const target = useRef({ url, token });
+  const downloadedFile = useRef(url);
 
   useEffect(() => {
-    const sameTarget = target.current.url === url && target.current.token === token;
-    target.current = { url, token };
+    const sameFile = downloadedFile.current === url;
+    downloadedFile.current = url;
     if (!url || !token) {
       downloadRequest.current?.abort();
       downloadRequest.current = null;
@@ -332,7 +332,7 @@ export function ReferencedFileCard({
       setStatus("unavailable");
       return;
     }
-    if (!sameTarget) {
+    if (!sameFile) {
       downloadRequest.current?.abort();
       downloadRequest.current = null;
       setPreview(false);
@@ -1440,12 +1440,9 @@ export function FilePreviewModal({
   const fetched = useFetchedFile(file, token, fileRevision, sourceUrl);
   const [notice, setNotice] = useState("");
   const image = file.mime.startsWith("image/");
-  const htmlPreview = sourceUrl && /\.html$/i.test(file.name);
-  const drawn = useFetchedFile(htmlPreview ? file : undefined, token, fileRevision, htmlPreview ? sourceUrl + "&preview=1" : undefined);
   const pdf = fetched.blob?.type === "application/pdf";
   const plainText = fetched.blob?.type === "text/plain";
   const index = list.findIndex((f) => f.id === file.id);
-  const previewProblem = drawn.problem || fetched.problem;
 
   useEffect(() => {
     setNotice("");
@@ -1530,17 +1527,17 @@ export function FilePreviewModal({
               sandbox={plainText ? "" : undefined}
               className="h-[68dvh] w-full border-0"
             />
-          ) : (fetched.url && image) || drawn.url ? (
+          ) : fetched.url && image ? (
             <img
-              src={drawn.url || fetched.url}
+              src={fetched.url}
               alt={file.name}
               className="max-h-[65dvh] max-w-full rounded-[3px] object-contain"
             />
           ) : (
             <p className="text-[14px] text-muted">
-              {fetched.missing && !previewProblem ? "Ya no está disponible."
-                 : fetched.loading || drawn.loading ? "Cargando…"
-                : previewProblem || "Descargalo para verlo."}
+              {fetched.missing && !fetched.problem ? "Ya no está disponible."
+                : fetched.loading ? "Cargando…"
+                : fetched.problem || "Descargalo para verlo."}
             </p>
           )}
         </div>
