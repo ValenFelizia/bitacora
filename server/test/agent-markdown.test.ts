@@ -169,3 +169,28 @@ test("file URLs are decoded before the drive slash is removed, and a remote host
   assert.equal(markdownFilePath("salida/plan%23A.pdf"), "salida/plan#A.pdf");
   assert.equal(markdownFilePath("C:/Agencia/cotizacion.pdf"), "C:/Agencia/cotizacion.pdf");
 });
+
+test("markdown escapes from the agent keep their literal meaning", () => {
+  const html = render([
+    String.raw`Precio \*final\* sin cursiva`,
+    String.raw`2025\. Fue un buen año`,
+    String.raw`\# no es título`,
+    String.raw`Natal \_Ponta Negra\_`,
+  ].join("\n\n"));
+  assert.match(html, /Precio \*final\* sin cursiva/);
+  assert.match(html, /2025\. Fue un buen año/);
+  assert.match(html, /# no es título/);
+  assert.match(html, /Natal _Ponta Negra_/);
+  assert.doesNotMatch(html, /<em>|<ol|<h1/);
+});
+
+test("folders with a dot in the name are still files, known web addresses are not", () => {
+  assert.equal(markdownFilePath("cliente.perez/itinerario.pdf"), "cliente.perez/itinerario.pdf");
+  assert.equal(markdownFilePath("Natal.Brasil/cot.pdf"), "Natal.Brasil/cot.pdf");
+  assert.equal(markdownFilePath("agencia.com.ar/precios"), undefined);
+});
+
+test("private marker characters written by the agent never become a file card", () => {
+  const html = render('Antes :codex-file-citation{path="a.pdf"} y 0 después');
+  assert.equal((html.match(/a\.pdf/g) ?? []).length, 1, html);
+});

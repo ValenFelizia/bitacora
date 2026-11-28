@@ -167,7 +167,8 @@ function directiveAt(source: string, index: number, streaming: boolean): ScanHit
   return salvage(source, cursor, streaming);
 }
 
-export function prepareAgentMarkdown(source: string, streaming = false) {
+export function prepareAgentMarkdown(text: string, streaming = false) {
+  const source = text.replace(/[]/g, "");
   const marks: FileMark[] = [];
   let result = "";
   let index = 0;
@@ -179,7 +180,7 @@ export function prepareAgentMarkdown(source: string, streaming = false) {
       continue;
     }
     if (source[index] === "\\" && punctuation.test(source[index + 1] ?? "")) {
-      result += source[index + 1];
+      result += source.slice(index, index + 2);
       index += 2;
       continue;
     }

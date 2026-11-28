@@ -34,7 +34,7 @@ export function localFileUrl(value: string) {
 function looksLikeWebAddress(path: string) {
   const first = path.split(/[\\/]/, 1)[0];
   if (/^www\./i.test(first)) return true;
-  return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/i.test(first);
+  return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|info|travel|ar|uy|cl|br|es)$/i.test(first);
 }
 
 function isLocalFile(path: string) {
