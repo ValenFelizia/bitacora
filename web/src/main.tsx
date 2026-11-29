@@ -1844,7 +1844,7 @@ function App() {
                       className={
                         m.role === "user"
                           ? "self-end max-w-[76%] bg-surface border border-line rounded-[6px] px-3.5 py-2.5 text-[15px] leading-[1.55] flex flex-col gap-2"
-                          : "max-w-[88%] flex items-start gap-2.5 text-[15px] leading-[1.6] text-ink"
+                          : "min-w-0 max-w-[88%] flex items-start gap-2.5 text-[15px] leading-[1.6] text-ink"
                       }
                     >
                       <h2 className="sr-only">

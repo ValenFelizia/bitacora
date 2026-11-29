@@ -497,6 +497,63 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
     assertAtEnd(await scrollBox(conversation), "after the reply ends");
     await assertWindowStill(page, "after more messages");
 
+    engine.emit({
+      type: "message",
+      conversationId: "conversation-1",
+      id: "tabla-ancha",
+      text: [
+        "| Hotel | Ciudad | Habitación | Régimen | Tarifa | Impuestos | Total | Vigencia |",
+        "| --- | --- | --- | --- | ---: | ---: | ---: | --- |",
+        "| Hotel Cataratas del Iguazú | Puerto Iguazú | Doble superior vista al río | Desayuno | USD 180 | USD 21 | USD 201 | Del 12 al 18 de marzo |",
+        "| Hotel Belmond | Cataratas | Suite con balcón y pileta | Media pensión | USD 420 | USD 50 | USD 470 | Del 12 al 18 de marzo |",
+      ].join("\n"),
+      delta: false,
+    });
+    await page.locator(".markdown th", { hasText: "Habitación" }).waitFor();
+    await conversation.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    const wideTable = await page.evaluate(() => {
+      const doc = document.documentElement;
+      const scroller = document.querySelector("[data-scroller=conversation]");
+      const wrap = document.querySelector(".markdown .table-scroll");
+      const table = wrap?.querySelector("table");
+      if (!(scroller instanceof HTMLElement) || !(wrap instanceof HTMLElement) || !(table instanceof HTMLElement)) return null;
+      const scrollerBox = scroller.getBoundingClientRect();
+      const wrapBox = wrap.getBoundingClientRect();
+      return {
+        docScrollWidth: doc.scrollWidth,
+        docClientWidth: doc.clientWidth,
+        conversationScrollWidth: scroller.scrollWidth,
+        conversationClientWidth: scroller.clientWidth,
+        tableWidth: table.scrollWidth,
+        wrapClientWidth: wrap.clientWidth,
+        wrapLeft: wrapBox.left,
+        wrapRight: wrapBox.right,
+        conversationLeft: scrollerBox.left,
+        conversationRight: scrollerBox.right,
+        headers: table.querySelectorAll("th").length,
+      };
+    });
+    assert.ok(wideTable, "wide table missing");
+    assert.equal(wideTable.headers, 8);
+    assert.ok(
+      wideTable.docScrollWidth <= wideTable.docClientWidth + 1,
+      `the page is ${wideTable.docScrollWidth}px wide and the window is ${wideTable.docClientWidth}px`,
+    );
+    assert.ok(
+      wideTable.conversationScrollWidth <= wideTable.conversationClientWidth + 1,
+      `the conversation is ${wideTable.conversationScrollWidth}px in ${wideTable.conversationClientWidth}px`,
+    );
+    assert.ok(
+      wideTable.tableWidth > wideTable.wrapClientWidth + 8,
+      `the table is ${wideTable.tableWidth}px in a ${wideTable.wrapClientWidth}px frame`,
+    );
+    assert.ok(wideTable.wrapLeft >= wideTable.conversationLeft - 1, "the table frame starts outside the conversation");
+    assert.ok(wideTable.wrapRight <= wideTable.conversationRight + 1, "the table frame ends outside the conversation");
+    await assertWindowStill(page, "wide table");
+    assertPageFits(await metrics(page), "wide table");
+
     await page.getByRole("button", { name: "Galería" }).click();
     await page.getByRole("heading", { name: "Todo lo que armamos" }).waitFor();
     const openGallery = await galleryScroller(page);

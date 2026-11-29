@@ -1,6 +1,6 @@
 import { createContext, useContext, type AnchorHTMLAttributes, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
-import { codexFileMarkdown, prepareAgentMarkdown } from "./codex-file-markdown";
+import { codexFileMarkdown, prepareAgentMarkdown, remarkGfmTable } from "./codex-file-markdown";
 import { ReferencedFileCard } from "./files";
 
 const externalLink = /^https?:\/\//i;
@@ -111,6 +111,12 @@ const components: Components = {
   span: ({ node, children, ...props }) => (
     <DirectiveSpan node={node as { properties?: Record<string, unknown> }} {...props}>{children}</DirectiveSpan>
   ),
+  table: ({ children }) => (
+    <div className="table-scroll" tabIndex={0} role="region" aria-label="Tabla">
+      <table>{children}</table>
+    </div>
+  ),
+  th: ({ node: _, children, ...props }) => <th {...props} scope="col">{children}</th>,
 };
 
 export function AgentMarkdown({
@@ -132,7 +138,7 @@ export function AgentMarkdown({
       <div className="markdown [overflow-wrap:anywhere]">
         <ReactMarkdown
           skipHtml
-          remarkPlugins={[codexFileMarkdown(prepared.marks)]}
+          remarkPlugins={[remarkGfmTable, codexFileMarkdown(prepared.marks)]}
           urlTransform={transformUrl}
           components={components}
         >
