@@ -25,6 +25,8 @@ function devProxy(ws: boolean): ProxyOptions {
   return { target: "http://127.0.0.1:9", changeOrigin: true, ws };
 }
 
+let codexChats: Awaited<ReturnType<CodexHistory["list"]>> = [];
+
 function chats(): Awaited<ReturnType<CodexHistory["list"]>> {
   return Array.from({ length: 40 }, (_, index) => ({
     id: `chat-${index}`,
@@ -39,7 +41,7 @@ async function metrics(page: Page) {
   return page.evaluate(() => {
     const doc = document.documentElement;
     const welcome = document.querySelector("main.overflow-y-auto");
-    const conversation = document.querySelector("main .overflow-y-auto");
+    const conversation = document.querySelector("[data-scroller=conversation]") || document.querySelector("main .overflow-y-auto");
     const works = document.querySelector("nav.overflow-y-auto");
     const deliverables = document.querySelector("aside.bg-surface .overflow-y-auto");
     const send = document.querySelector("button[aria-label='Enviar pedido']");
@@ -108,7 +110,41 @@ async function assertWindowStill(page: Page, label: string) {
 }
 
 function conversationScroller(page: Page) {
-  return page.locator("main .overflow-y-auto").first();
+  return page.locator("[data-scroller=conversation], main .overflow-y-auto").first();
+}
+
+async function galleryScroller(page: Page) {
+  const named = page.locator("[data-scroller=gallery]");
+  if (await named.count()) return named;
+  return conversationScroller(page);
+}
+
+async function scrollBox(locator: Locator) {
+  return locator.evaluate((element) => ({
+    top: element.scrollTop,
+    room: element.scrollHeight - element.clientHeight,
+  }));
+}
+
+function assertAtEnd(box: { top: number; room: number }, label: string) {
+  assert.ok(
+    box.room > 100 && box.top + 2 >= box.room,
+    `${label}: ${box.top}px of ${box.room}px`,
+  );
+}
+
+async function assertPreviewFits(dialog: Locator, label: string) {
+  const image = dialog.getByRole("img");
+  await image.waitFor();
+  const count = dialog.getByText(/\d+ de \d+/);
+  const download = dialog.getByRole("button", { name: "Descargar" });
+  const imageBox = await assertInside(image, `${label} image`);
+  const countBox = await assertInside(count, `${label} count`);
+  const downloadBox = await assertInside(download, `${label} download`);
+  await assertInside(dialog.getByRole("button", { name: "Cerrar vista previa" }), `${label} close`);
+  assert.ok(countBox.y + countBox.height <= imageBox.y + 1, `${label}: the count overlaps the image`);
+  assert.ok(imageBox.y + imageBox.height <= downloadBox.y + 1, `${label}: the image overlaps the footer`);
+  assert.ok(imageBox.height > 40, `${label}: the image is ${Math.round(imageBox.height)}px`);
 }
 
 const pdf = Buffer.from(
@@ -126,9 +162,10 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
     defaultEffort: "high",
     isDefault: index === 0,
   }));
+  codexChats = chats();
   let releaseImport = () => {};
   const history = {
-    list: async () => chats(),
+    list: async () => codexChats,
     import: async (
       ids: string[],
       signal: AbortSignal,
@@ -166,7 +203,11 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
           folder: chat.folder,
           sameFolder: chat.sameFolder,
           createdAt: chat.date,
-          messages: [{ id: `${chat.id}-line`, role: "user", text: "Hola" }],
+          messages: Array.from({ length: 24 }, (_, line) => ({
+            id: `${chat.id}-${line}`,
+            role: "user" as const,
+            text: `Línea ${line} del chat traído. `.repeat(6),
+          })),
           rollout: `${chat.id}.jsonl`,
         });
       }
@@ -178,6 +219,7 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
   let browser: Browser | undefined;
   const wsProxy = devProxy(true);
   const templatesProxy = devProxy(false);
+  const filesProxy = devProxy(false);
   try {
   vite = await createServer({
     configFile: resolve("web/vite.config.ts"),
@@ -189,6 +231,7 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
       proxy: {
         "/ws": wsProxy,
         "/templates": templatesProxy,
+        "/files": filesProxy,
       },
     },
   });
@@ -207,9 +250,11 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
   const api = `http://127.0.0.1:${server.port}`;
   wsProxy.target = api;
   templatesProxy.target = api;
+  filesProxy.target = api;
   const proxy = vite.config.server.proxy;
   if (proxy && typeof proxy["/ws"] === "object") proxy["/ws"].target = api;
   if (proxy && typeof proxy["/templates"] === "object") proxy["/templates"].target = api;
+  if (proxy && typeof proxy["/files"] === "object") proxy["/files"].target = api;
   browser = await chromium.launch({ channel: "msedge", headless: true });
     const context = await browser.newContext({
       viewport: { width: CSS_WIDTH, height: CSS_HEIGHT },
@@ -259,6 +304,11 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
     await page.setViewportSize({ width: CSS_WIDTH, height: CSS_HEIGHT });
     await page.getByRole("button", { name: "Saltear las preguntas de la bienvenida" }).click();
     await page.getByRole("heading", { name: "Nuevo trabajo" }).waitFor();
+    assert.equal(
+      await page.locator("#root .grid.h-full").evaluate((element) => element.classList.contains("min-h-0")),
+      false,
+      "the app grid is not a flex child, so min-h-0 does nothing there",
+    );
     assertPageFits(await metrics(page), "app at 125%");
     await assertInside(page.getByLabel("Tu pedido"), "composer");
     await assertInside(page.getByRole("button", { name: "Enviar pedido" }), "send button");
@@ -275,13 +325,13 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
     await assertInside(page.getByLabel("Tu pedido"), "composer after the message");
     await assertInside(page.getByRole("button", { name: /Enviar pedido|Pausar pedido/ }), "send or pause after the message");
     await page.waitForFunction(() => {
-      const conversation = document.querySelector("main .overflow-y-auto");
+      const conversation = document.querySelector("[data-scroller=conversation]") || document.querySelector("main .overflow-y-auto");
       if (!conversation) return false;
       const room = conversation.scrollHeight - conversation.clientHeight;
       return room > 100 && conversation.scrollTop + 2 >= room;
     });
     const followed = await page.evaluate(() => {
-      const conversation = document.querySelector("main .overflow-y-auto");
+      const conversation = document.querySelector("[data-scroller=conversation]") || document.querySelector("main .overflow-y-auto");
       return {
         doc: document.documentElement.scrollTop,
         body: document.body.scrollTop,
@@ -327,33 +377,54 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
       delta: false,
     });
     await page.waitForFunction(() => {
-      const conversation = document.querySelector("main .overflow-y-auto");
+      const conversation = document.querySelector("[data-scroller=conversation]") || document.querySelector("main .overflow-y-auto");
       return conversation?.textContent?.includes("Nota aparte.") ?? false;
     });
     const stayed = await conversation.evaluate((element) => element.scrollTop);
     assert.ok(stayed < 40, `the conversation jumped to ${stayed}px while reading above`);
 
-    await conversation.evaluate((element) => {
+    const parked = await conversation.evaluate((element) => {
       const room = element.scrollHeight - element.clientHeight;
-      element.scrollTop = Math.max(0, room - 40);
+      const top = Math.max(0, room - 40);
+      element.scrollTop = top;
+      element.dispatchEvent(new Event("scroll"));
+      return top;
+    });
+    assert.ok(parked > 100, `could not park just above the end (${parked}px)`);
+    engine.emit({
+      type: "message",
+      conversationId: "conversation-1",
+      id: "stream",
+      text: "Primera parte. ".repeat(30),
+      delta: false,
+    });
+    await page.getByText("Primera parte.").waitFor();
+    engine.emit({
+      type: "message",
+      conversationId: "conversation-1",
+      id: "stream",
+      text: " y la segunda parte. ".repeat(30),
+      delta: true,
+    });
+    await page.getByText("y la segunda parte.").waitFor();
+    const held = await scrollBox(conversation);
+    assert.ok(
+      Math.abs(held.top - parked) < 8,
+      `a short scroll up jumped from ${parked}px to ${held.top}px`,
+    );
+    await conversation.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
       element.dispatchEvent(new Event("scroll"));
     });
     engine.emit({
       type: "message",
       conversationId: "conversation-1",
-      id: "aside",
-      text: `${"Nota aparte. ".repeat(40)}y sigue cerca.`,
-      delta: false,
+      id: "stream",
+      text: " hasta el final.",
+      delta: true,
     });
-    await page.getByText("y sigue cerca.").waitFor();
-    const followedNear = await conversation.evaluate((element) => ({
-      top: element.scrollTop,
-      room: element.scrollHeight - element.clientHeight,
-    }));
-    assert.ok(
-      followedNear.top + 2 >= followedNear.room,
-      `near the end, the conversation stayed at ${followedNear.top}px of ${followedNear.room}px`,
-    );
+    await page.getByText("hasta el final.").waitFor();
+    assertAtEnd(await scrollBox(conversation), "back at the end, the conversation follows");
 
     await conversation.evaluate((element) => {
       element.scrollTop = 0;
@@ -362,7 +433,7 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
     await page.getByLabel("Tu pedido").fill("Mi mensaje");
     await page.getByRole("button", { name: "Enviar pedido" }).click();
     await page.waitForFunction(() => {
-      const conversation = document.querySelector("main .overflow-y-auto");
+      const conversation = document.querySelector("[data-scroller=conversation]") || document.querySelector("main .overflow-y-auto");
       const box = document.querySelector("#request");
       return (conversation?.textContent?.includes("Mi mensaje") ?? false)
         && box instanceof HTMLTextAreaElement
@@ -376,13 +447,28 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
       followedOwn.room > 100 && followedOwn.top + 2 >= followedOwn.room,
       `the person's message stayed at ${followedOwn.top}px of ${followedOwn.room}px`,
     );
+    engine.emit({ type: "detail", conversationId: "conversation-1", text: "Detalle del cierre." });
+    engine.emit({
+      type: "message",
+      conversationId: "conversation-1",
+      id: "cierre",
+      text: "Respuesta para cerrar. ".repeat(20),
+      delta: false,
+    });
+    await page.getByText("Respuesta para cerrar.").waitFor();
+    assertAtEnd(await scrollBox(conversation), "the reply is followed to the end");
     engine.emit({ type: "finished", conversationId: "conversation-1", status: "completed" });
     await page.getByRole("button", { name: "Enviar pedido" }).waitFor();
+    await page.getByText("Listo.", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Copiar mensaje" }).last().waitFor();
+    await page.getByRole("button", { name: "Ver detalle" }).waitFor();
+    assertAtEnd(await scrollBox(conversation), "after the reply ends");
     await assertWindowStill(page, "after more messages");
 
     await page.getByRole("button", { name: "Galería" }).click();
     await page.getByRole("heading", { name: "Todo lo que armamos" }).waitFor();
-    await conversation.evaluate((element) => {
+    const openGallery = await galleryScroller(page);
+    await openGallery.evaluate((element) => {
       const block = document.createElement("div");
       block.style.cssText = "height:2400px;flex-shrink:0";
       element.appendChild(block);
@@ -399,15 +485,122 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
     engine.emit({ type: "title", conversationId: "conversation-1", title: "Cataratas del Iguazú" });
     const renamed = page.getByRole("button", { name: /^Cataratas del Iguazú/ });
     await renamed.waitFor();
-    const galleryTop = await conversation.evaluate((element) => element.scrollTop);
+    const galleryTop = await openGallery.evaluate((element) => element.scrollTop);
     assert.ok(galleryTop < 40, `the gallery jumped to ${galleryTop}px`);
-    await conversation.evaluate((element) => {
+    await openGallery.evaluate((element) => {
       for (const block of element.querySelectorAll("div")) {
         if (block instanceof HTMLElement && block.style.height === "2400px") block.remove();
       }
     });
     await renamed.click();
     await page.getByRole("heading", { name: "Cataratas del Iguazú" }).waitFor();
+
+    const plates = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 80;
+      canvas.height = 1600;
+      const context = canvas.getContext("2d");
+      if (!context) return "";
+      context.fillStyle = "#d4612a";
+      context.fillRect(0, 0, 80, 1600);
+      return canvas.toDataURL("image/png").split(",")[1] ?? "";
+    });
+    assert.ok(plates, "could not draw the gallery plates");
+    const plateBytes = Buffer.from(plates, "base64");
+    await page.getByLabel("Tu pedido").fill("Armá las placas");
+    await page.getByRole("button", { name: "Enviar pedido" }).click();
+    await page.getByText("Armá las placas").waitFor();
+    for (let index = 1; index <= 9; index += 1) {
+      await writeFile(join(dir, "agency", `placa-${index}.png`), plateBytes);
+    }
+    engine.emit({
+      type: "message",
+      conversationId: "conversation-1",
+      id: "placas",
+      text: "Ahí van las placas.",
+      delta: false,
+    });
+    await page.getByText("Ahí van las placas.").waitFor();
+    assertAtEnd(await scrollBox(conversation), "before the plates land");
+    engine.emit({ type: "detail", conversationId: "conversation-1", text: "Quedaron las placas." });
+    engine.emit({ type: "finished", conversationId: "conversation-1", status: "completed" });
+    await page.getByRole("button", { name: /Ver placa-1\.png/ }).waitFor();
+    await page.getByText("Listo.", { exact: true }).waitFor();
+    assertAtEnd(await scrollBox(conversation), "after the plates, the copy and Listo");
+
+    const reading = await conversation.evaluate((element) => {
+      const room = element.scrollHeight - element.clientHeight;
+      const top = Math.round(room * 0.35);
+      element.scrollTop = top;
+      element.dispatchEvent(new Event("scroll"));
+      return top;
+    });
+    assert.ok(reading > 80, `the conversation is not parked in the middle (${reading}px)`);
+    await page.getByRole("button", { name: "Galería" }).click();
+    await page.getByRole("heading", { name: "Todo lo que armamos" }).waitFor();
+    const gallery = await galleryScroller(page);
+    await gallery.getByRole("button", { name: /Ver placa-9\.png/ }).first().waitFor();
+    const galleryBox = await gallery.evaluate((element) => ({
+      top: element.scrollTop,
+      client: element.clientHeight,
+      scroll: element.scrollHeight,
+    }));
+    assert.ok(
+      galleryBox.scroll > galleryBox.client + 80,
+      `the gallery does not scroll (${galleryBox.scroll} in ${galleryBox.client})`,
+    );
+    assert.ok(galleryBox.top < 2, `the gallery opened at ${galleryBox.top}px`);
+    await gallery.evaluate((element) => {
+      element.scrollTop = 180;
+    });
+    engine.emit({
+      type: "message",
+      conversationId: "conversation-1",
+      id: "while-open",
+      text: "La galería se queda.",
+      delta: false,
+    });
+    await page.waitForFunction(() => document.body.textContent?.includes("La galería se queda.") ?? false);
+    const galleryHeld = await gallery.evaluate((element) => element.scrollTop);
+    assert.ok(Math.abs(galleryHeld - 180) < 8, `the gallery jumped to ${galleryHeld}px`);
+    await gallery.getByRole("button", { name: /Ver placa-1\.png/ }).first().click();
+    const platePreview = page.getByRole("dialog", { name: "placa-1.png" });
+    await platePreview.getByText("1 de 9").waitFor();
+    await assertPreviewFits(platePreview, "gallery plate");
+    await page.setViewportSize({ width: CSS_WIDTH, height: 360 });
+    await assertPreviewFits(platePreview, "gallery plate in a short window");
+    await platePreview.getByRole("button", { name: "Cerrar vista previa" }).click();
+    await page.setViewportSize({ width: CSS_WIDTH, height: CSS_HEIGHT });
+    await gallery.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await page.getByRole("button", { name: /^Cataratas del Iguazú/ }).click();
+    await page.getByRole("heading", { name: "Cataratas del Iguazú" }).waitFor();
+    const restored = await scrollBox(conversation);
+    assert.ok(
+      Math.abs(restored.top - reading) < 8,
+      `the conversation returned at ${restored.top}px instead of ${reading}px`,
+    );
+
+    await page.getByRole("button", { name: "Nuevo trabajo" }).click();
+    await page.getByLabel("Tu pedido").fill(`${"Otro chat largo. ".repeat(12)}\n`.repeat(20));
+    await page.getByRole("button", { name: "Enviar pedido" }).click();
+    await conversation.getByText("Otro chat largo.").first().waitFor();
+    await page.waitForFunction(() => {
+      const scroller = document.querySelector("[data-scroller=conversation]")
+        || document.querySelector("main .overflow-y-auto");
+      if (!scroller) return false;
+      const room = scroller.scrollHeight - scroller.clientHeight;
+      return room > 100 && scroller.scrollTop + 2 >= room;
+    });
+    assertAtEnd(await scrollBox(conversation), "a new long chat opens at the end");
+    engine.emit({ type: "finished", conversationId: "conversation-2", status: "completed" });
+    await page.getByRole("button", { name: "Enviar pedido" }).waitFor();
+    await page.getByRole("button", { name: /^Cataratas del Iguazú/ }).click();
+    await page.getByRole("heading", { name: "Cataratas del Iguazú" }).waitFor();
+    await page.getByRole("button", { name: /^Otro chat largo/ }).click();
+    await conversation.getByText("Otro chat largo.").first().waitFor();
+    assertAtEnd(await scrollBox(conversation), "switching back to the long chat opens at the end");
 
     await page.evaluate(() => {
       const list = document.querySelector("nav.overflow-y-auto");
@@ -468,6 +661,9 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
     await dialog.getByRole("button", { name: "Cerrar", exact: true }).click();
     await setZoom(page, "");
     await page.setViewportSize({ width: CSS_WIDTH, height: CSS_HEIGHT });
+    await page.getByRole("button", { name: /^Chat 1 de la agencia/ }).click();
+    await page.getByText("Línea 23 del chat traído.").waitFor();
+    assertAtEnd(await scrollBox(conversation), "an imported Codex chat opens at the end");
 
     await page.getByLabel("Qué querés ver en el panel").selectOption("templates");
     await page.getByRole("button", { name: "Sumar plantilla" }).waitFor();
@@ -518,6 +714,29 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
     assertPageFits(await metrics(page), "file preview zoomed to 125%");
     await pdfPreview.getByRole("button", { name: "Cerrar vista previa" }).click();
     await setZoom(page, "");
+
+    await writeFile(join(dir, "nota.txt"), "Línea de la nota para leer en la vista previa.\n".repeat(40));
+    await page.getByRole("button", { name: "Sumar plantilla" }).click();
+    const textForm = page.getByRole("group", { name: "Sumar plantilla" });
+    await textForm.getByRole("textbox").first().fill("Nota de texto");
+    await textForm.locator("textarea").fill("Para ver que el texto entra en la ventana");
+    await textForm.locator("input[type=file]").setInputFiles(join(dir, "nota.txt"));
+    await textForm.getByRole("button", { name: "Guardar" }).click();
+    await page.getByRole("button", { name: "Ver nota.txt" }).click();
+    const textPreview = page.getByRole("dialog", { name: "nota.txt" });
+    const textFrame = textPreview.locator("iframe");
+    await textFrame.waitFor();
+    const tallText = await assertInside(textFrame, "text preview");
+    assert.ok(tallText.height > 280, `the text preview is ${Math.round(tallText.height)}px tall`);
+    await assertInside(textPreview.getByRole("button", { name: "Cerrar vista previa" }), "close text preview");
+    await assertInside(textPreview.getByRole("button", { name: "Descargar" }), "download text");
+    await page.setViewportSize({ width: CSS_WIDTH, height: 360 });
+    const shortText = await assertInside(textFrame, "text preview in a short window");
+    await assertInside(textPreview.getByRole("button", { name: "Cerrar vista previa" }), "close text preview short");
+    await assertInside(textPreview.getByRole("button", { name: "Descargar" }), "download text short");
+    assert.ok(shortText.height > 40, `the short text preview is ${Math.round(shortText.height)}px`);
+    await textPreview.getByRole("button", { name: "Cerrar vista previa" }).click();
+    await page.setViewportSize({ width: CSS_WIDTH, height: CSS_HEIGHT });
 
     await page.setViewportSize({ width: 400, height: 700 });
     assert.ok(400 < 960);

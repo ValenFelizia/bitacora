@@ -123,6 +123,12 @@ export function CodexImport({ online, workspace, openRequest = 0, hideTrigger = 
     send({ type: "listCodexChats" });
   }
 
+  const codexStatus = phase === "loading" ? "Buscando tus chats…"
+    : phase === "importing" ? "Trayendo tus chats…"
+    : status ? status
+    : phase === "ready" && !chats.length && !error ? "No encontré chats de Codex en esta compu."
+    : "";
+
   return (
     <>
       {!hideTrigger && (
@@ -184,18 +190,11 @@ export function CodexImport({ online, workspace, openRequest = 0, hideTrigger = 
                 ))}
               </ul>
             )}
-            {phase === "loading" && <p role="status" className="pb-4 text-[15px] text-muted">Buscando tus chats…</p>}
-            {phase === "ready" && !chats.length && !error && (
-              <p className="pb-4 text-[15px] text-muted">No encontré chats de Codex en esta compu.</p>
-            )}
           </div>
-          {(phase === "importing" || status || error) && (
-            <div className="flex shrink-0 flex-col gap-2 px-5 pt-3 text-[15px]">
-              {phase === "importing" && <p role="status" className="text-muted">Trayendo tus chats…</p>}
-              {phase === "ready" && status && <p role="status" className="text-muted">{status}</p>}
-              {error && <p role="alert" className="text-danger">{error}</p>}
-            </div>
-          )}
+          <div role="status" className={`shrink-0 px-5 text-[15px] text-muted ${codexStatus ? "pb-3" : ""}`}>
+            {codexStatus}
+          </div>
+          {error && <p role="alert" className="shrink-0 px-5 pb-3 text-[15px] text-danger">{error}</p>}
           {(chats.length > 0 || error) && (
             <footer className="flex shrink-0 justify-end gap-2 px-5 py-4 text-[14px]">
               {error && phase === "ready" && <button type="button" disabled={!online} className={button + " border-line"} onClick={load}>Actualizar lista</button>}
