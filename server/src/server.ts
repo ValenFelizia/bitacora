@@ -111,23 +111,37 @@ export async function serve(
       }
       const { app, files } = active;
       if (url.pathname !== "/files" || !["GET", "HEAD"].includes(req.method || "") || !files) { res.writeHead(404); res.end(); return; }
-      const ref = app.file(url.searchParams.get("id") || "");
-      if (!ref || ref.reverted) { res.writeHead(404); res.end(); return; }
-      const { handle, size } = await files.openResult(ref);
+      const path = url.searchParams.get("reference");
+      const download = path !== null || url.searchParams.has("download");
+      const opened = path === null
+        ? await openTrackedFile()
+        : await openReferencedFile(path);
+      if (!opened) { res.writeHead(404); res.end(); return; }
+      const { handle, size, mime, name } = opened;
       try {
         res.writeHead(200, {
-          "Content-Type": ref.mime,
+          "Content-Type": mime,
           "Content-Length": size,
           "X-Content-Type-Options": "nosniff",
           "Cache-Control": "no-store",
           "Referrer-Policy": "no-referrer",
           "Cross-Origin-Resource-Policy": "same-origin",
-          "Content-Security-Policy": `default-src 'none'${ref.mime === "application/pdf" ? "" : "; sandbox"}`,
-          "Content-Disposition": `${url.searchParams.has("download") || ref.mime === "text/plain" ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(ref.name).replace(/'/g, "%27")}`,
+          "Content-Security-Policy": `default-src 'none'${mime === "application/pdf" ? "" : "; sandbox"}`,
+          "Content-Disposition": `${download || mime === "text/plain" ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(name).replace(/'/g, "%27")}`,
         });
         if (req.method === 'HEAD' || !size) res.end();
         else await pipeline(handle.createReadStream({ start: 0, end: size - 1, autoClose: false }), res);
       } finally { await handle.close(); }
+
+      async function openTrackedFile() {
+        const ref = app.file(url.searchParams.get("id") || "");
+        if (!files || !ref || ref.reverted) return;
+        return { ...await files.openResult(ref), mime: ref.mime, name: ref.name };
+      }
+      async function openReferencedFile(path: string) {
+        if (!files || closing || switching || !app.hasWork(url.searchParams.get("work") || "")) return;
+        return files.openReference(path);
+      }
     })().catch(error => {
       if (res.headersSent) { res.destroy(); return; }
       res.writeHead(error instanceof FileProblem ? 413 : 404); res.end();

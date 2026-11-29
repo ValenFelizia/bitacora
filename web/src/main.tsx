@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import ReactMarkdown from "react-markdown";
+import { AgentMarkdown } from "./agent-markdown";
 import {
   AlertCircle,
   ArrowLeft,
@@ -1847,25 +1847,13 @@ function App() {
                             )}
                           </div>
                         ) : (
-                          <div className="markdown [overflow-wrap:anywhere]">
-                            <ReactMarkdown
-                              skipHtml
-                              components={{
-                                a: ({ node: _, ...props }) =>
-                                  /^https?:\/\//i.test(props.href || "") ? (
-                                    <a
-                                      {...props}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                    />
-                                  ) : (
-                                    <span>{props.children}</span>
-                                  ),
-                              }}
-                            >
-                              {m.text}
-                            </ReactMarkdown>
-                          </div>
+                          <AgentMarkdown
+                            text={m.text}
+                            workId={work.id}
+                            token={sessionSecret}
+                            fileRevision={state.fileRevision}
+                            streaming={work.busy && i === work.messages.length - 1}
+                          />
                         )}
                         {m.role === "assistant" &&
                           m.text.trim() &&
