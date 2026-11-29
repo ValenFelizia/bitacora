@@ -646,6 +646,9 @@ export class App {
   file(id: string) {
     return this.works.flatMap(w => w.messages.flatMap(m => [...(m.attachments || []), ...(m.results || [])])).find(f => f.id === id);
   }
+  hasWork(id: string) {
+    return this.works.some(work => work.id === id);
+  }
   private scanDetail(work: SavedWork, scan: FileScan) {
     if (scan.warnings.length) work.details = (work.details + scan.warnings.join("\n") + "\n").slice(-100000);
   }

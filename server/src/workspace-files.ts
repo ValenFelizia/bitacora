@@ -1,6 +1,6 @@
 import { mkdir, realpath, opendir, lstat, unlink, open } from 'node:fs/promises';
 import { createReadStream, type Stats } from 'node:fs';
-import { join, relative, isAbsolute, extname, basename } from 'node:path';
+import { join, relative, resolve, isAbsolute, extname, basename } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import type { FileRef, Upload } from './contracts';
 
@@ -34,11 +34,12 @@ export class WorkspaceFiles {
   constructor(readonly root: string, private limits = SCAN_LIMITS, private attachmentIO = { open }) {}
   async initialize() { await mkdir(this.root, { recursive: true }); }
   async safePath(path: string) {
-    if (!path || isAbsolute(path) || path.split(/[\\/]/).some(p => p === '..' || p.startsWith('.') || p === 'node_modules') || path.includes(':')) throw new Error('Invalid file path');
+    const forbidden = (value: string) => value.split(/[\\/]/).some(p => p === '..' || p.startsWith('.') || p.toLowerCase() === 'node_modules');
+    if (!path || isAbsolute(path) || forbidden(path) || path.includes(':')) throw new Error('Invalid file path');
     const root = await realpath(this.root);
     const target = await realpath(join(root, path));
     const rel = relative(root, target);
-    if (!rel || rel.startsWith('..') || isAbsolute(rel) || !(await lstat(target)).isFile()) throw new Error('File outside workspace');
+    if (!rel || forbidden(rel) || isAbsolute(rel) || !(await lstat(target)).isFile()) throw new Error('File outside workspace');
     return target;
   }
   validate(uploads: Upload[] = []) {
@@ -206,8 +207,16 @@ export class WorkspaceFiles {
     this.cache = found;
     return found;
   }
-  async openResult(ref: FileRef) {
-    const handle = await open(await this.safePath(ref.path), 'r');
+  async openReference(target: string) {
+    if (!target || target.includes('\0') || /^[\\/]{2}/.test(target) ||
+        /^[a-z]:(?![\\/])/i.test(target)) throw new Error('Invalid file reference');
+    const path = relative(this.root, resolve(this.root, target));
+    const name = basename(path);
+    const opened = await this.openResult({ path });
+    return { ...opened, name, mime: media[extname(name).toLowerCase()] || 'application/octet-stream' };
+  }
+  async openResult({ path }: Pick<FileRef, 'path'>) {
+    const handle = await open(await this.safePath(path), 'r');
     try {
       const stat = await handle.stat();
       if (!stat.isFile()) throw new Error('Not a regular file');
