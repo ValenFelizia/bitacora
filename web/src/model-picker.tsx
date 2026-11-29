@@ -113,12 +113,25 @@ export function ModelPicker({
       </button>
       {open && (
         <div
-          ref={menu}
-          role="menu"
-          aria-label="Elegir modelo"
-          onKeyDown={onMenuKey}
-          className="absolute bottom-full left-0 right-0 mb-2 z-20 min-[640px]:right-auto min-[640px]:w-[380px] max-h-[60dvh] overflow-y-auto rounded-[6px] border border-line bg-surface p-1"
+          className="pointer-events-none flex flex-col justify-end"
+          style={{
+            position: "fixed",
+            positionAnchor: "--composer",
+            top: "0.5rem",
+            bottom: "anchor(top)",
+            left: "anchor(left)",
+            width: "min(380px, anchor-size(width))",
+            marginBottom: "0.5rem",
+            zIndex: 20,
+          } as React.CSSProperties}
         >
+          <div
+            ref={menu}
+            role="menu"
+            aria-label="Elegir modelo"
+            onKeyDown={onMenuKey}
+            className="pointer-events-auto max-h-full overflow-y-auto rounded-[6px] border border-line bg-surface p-1"
+          >
           <p className="px-3 pt-2 pb-1.5 text-[13px] text-muted">Con qué modelo trabajo</p>
           {choices.map((choice) => {
             const selected = choice.id === model.current.id;
@@ -176,6 +189,7 @@ export function ModelPicker({
               </button>
             </div>
           )}
+          </div>
         </div>
       )}
     </div>

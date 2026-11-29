@@ -1443,6 +1443,10 @@ export function FilePreviewModal({
   const drawn = useFetchedFile(htmlPreview ? file : undefined, token, fileRevision, htmlPreview ? sourceUrl + "&preview=1" : undefined);
   const pdf = fetched.blob?.type === "application/pdf";
   const plainText = fetched.blob?.type === "text/plain";
+  const documentPreview = Boolean(fetched.url && pdf);
+  const showText = Boolean(fetched.url && plainText);
+  const showImage = Boolean((fetched.url && image) || drawn.url);
+  const tallPreview = documentPreview || showText || showImage;
   const index = list.findIndex((f) => f.id === file.id);
   const previewProblem = drawn.problem || fetched.problem;
 
@@ -1470,13 +1474,15 @@ export function FilePreviewModal({
       role="dialog"
       aria-modal="true"
       aria-label={file.name}
-      className="fixed inset-0 z-50 bg-ink/70 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/70 p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="bg-surface border border-line rounded-[6px] max-w-[780px] w-full max-h-[90dvh] flex flex-col overflow-hidden">
-        <header className="flex items-center justify-between gap-4 px-5 py-3.5 border-b border-line">
+      <div className={`flex max-h-full min-h-0 w-full max-w-[780px] flex-col overflow-hidden rounded-[6px] border border-line bg-surface ${
+        tallPreview ? "h-[90%]" : ""
+      }`}>
+        <header className="flex shrink-0 items-center justify-between gap-4 px-5 py-3.5 border-b border-line">
           <div className="min-w-0">
             <h3 className="font-display text-[17px] text-ink truncate">{file.name}</h3>
             {list.length > 1 && index >= 0 && (
@@ -1521,29 +1527,35 @@ export function FilePreviewModal({
             </button>
           </div>
         </header>
-        <div className="flex-1 min-h-0 overflow-auto p-5 bg-paper flex items-center justify-center">
-          {fetched.url && (pdf || plainText) ? (
+        {documentPreview || showText ? (
+          <div className="relative min-h-0 flex-1 bg-paper">
             <iframe
               src={fetched.url}
               title={file.name}
-              sandbox={plainText ? "" : undefined}
-              className="h-[68dvh] w-full border-0"
+              sandbox={showText ? "" : undefined}
+              className="absolute inset-0 h-full w-full border-0"
             />
-          ) : (fetched.url && image) || drawn.url ? (
-            <img
-              src={drawn.url || fetched.url}
-              alt={file.name}
-              className="max-h-[65dvh] max-w-full rounded-[3px] object-contain"
-            />
-          ) : (
+          </div>
+        ) : showImage ? (
+          <div className="min-h-0 flex-1 bg-paper p-5">
+            <div className="flex h-full min-h-0 items-center justify-center">
+              <img
+                src={drawn.url || fetched.url}
+                alt={file.name}
+                className="max-h-full max-w-full rounded-[3px] object-contain"
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="flex min-h-0 items-center justify-center overflow-y-auto bg-paper p-5">
             <p className="text-[14px] text-muted">
               {fetched.missing && !previewProblem ? "Ya no está disponible."
                  : fetched.loading || drawn.loading ? "Cargando…"
                 : previewProblem || "Descargalo para verlo."}
             </p>
-          )}
-        </div>
-        <footer className="flex items-center justify-between gap-4 px-5 py-3 border-t border-line bg-surface">
+          </div>
+        )}
+        <footer className="flex shrink-0 items-center justify-between gap-4 px-5 py-3 border-t border-line bg-surface">
           <div className="flex items-center gap-4">
             <button
               type="button"

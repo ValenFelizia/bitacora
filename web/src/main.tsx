@@ -374,7 +374,12 @@ function App() {
   const [login, setLogin] = useState<string>();
   const loginWindow = useRef<Window | null>(null);
   const socket = useRef<WebSocket | null>(null);
-  const bottom = useRef<HTMLDivElement>(null);
+  const conversation = useRef<HTMLDivElement>(null);
+  const followConversation = useRef(true);
+  const parkedScroll = useRef<number | undefined>(undefined);
+  const galleryOpen = useRef(false);
+  galleryOpen.current = gallery;
+  const seenConversation = useRef<{ workId?: string; count: number; id?: string }>({ count: 0 });
   const [viewport, setViewport] = useState(() => window.innerWidth);
   // Kept as the user left it; what is shown is clamped to the window.
   const [panelWidth, setPanelWidth] = useState<number>(PANEL_WIDTH.default);
@@ -688,9 +693,75 @@ function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [navOpen, deliverablesOpen]);
 
+  const deliverableKey = (work?.messages ?? [])
+    .map((message) => (message.results ?? []).map((file) => file.id).join(","))
+    .join(";");
+
   useEffect(() => {
-    bottom.current?.scrollIntoView({ block: "end" });
-  }, [selected, work?.messages.length, work?.messages.at(-1)?.text, work?.question?.id, work?.question?.closed]);
+    const scroller = conversation.current;
+    if (state.welcome === "pending" || !scroller) return;
+    let lastTop = scroller.scrollTop;
+    const remember = () => {
+      if (galleryOpen.current) return;
+      const top = scroller.scrollTop;
+      const distance = scroller.scrollHeight - top - scroller.clientHeight;
+      if (distance <= 2) followConversation.current = true;
+      else if (top + 1 < lastTop) followConversation.current = false;
+      lastTop = top;
+    };
+    // A scroll event can report no movement when new text lands in the same
+    // frame as the person's gesture, so the gesture itself stops following.
+    const stopFollowing = () => {
+      if (!galleryOpen.current) followConversation.current = false;
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0) stopFollowing();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (["ArrowUp", "PageUp", "Home"].includes(event.key)) stopFollowing();
+    };
+    const onPointer = (event: PointerEvent) => {
+      if (event.target === scroller) stopFollowing();
+    };
+    const followGrowth = new ResizeObserver(() => {
+      if (followConversation.current && !galleryOpen.current) scroller.scrollTop = scroller.scrollHeight;
+    });
+    if (scroller.firstElementChild) followGrowth.observe(scroller.firstElementChild);
+    scroller.addEventListener("scroll", remember, { passive: true });
+    scroller.addEventListener("wheel", onWheel, { passive: true });
+    scroller.addEventListener("keydown", onKey);
+    scroller.addEventListener("pointerdown", onPointer);
+    scroller.addEventListener("touchmove", stopFollowing, { passive: true });
+    return () => {
+      followGrowth.disconnect();
+      scroller.removeEventListener("scroll", remember);
+      scroller.removeEventListener("wheel", onWheel);
+      scroller.removeEventListener("keydown", onKey);
+      scroller.removeEventListener("pointerdown", onPointer);
+      scroller.removeEventListener("touchmove", stopFollowing);
+    };
+  }, [state.welcome]);
+
+  useLayoutEffect(() => {
+    const messages = work?.messages ?? [];
+    const last = messages.at(-1);
+    const switched = seenConversation.current.workId !== selected;
+    const appended =
+      !switched &&
+      (messages.length !== seenConversation.current.count || last?.id !== seenConversation.current.id);
+    const own = appended && last?.role === "user";
+    if (gallery) return;
+    seenConversation.current = { workId: selected, count: messages.length, id: last?.id };
+    const scroller = conversation.current;
+    if (!scroller) return;
+    if (switched || followConversation.current || own) {
+      scroller.scrollTop = scroller.scrollHeight;
+      followConversation.current = true;
+    } else if (parkedScroll.current !== undefined) {
+      scroller.scrollTop = parkedScroll.current;
+    }
+    parkedScroll.current = undefined;
+  }, [gallery, selected, work?.busy, work?.progress, work?.details, deliverableKey, work?.messages.length, work?.messages.at(-1)?.id, work?.messages.at(-1)?.role, work?.messages.at(-1)?.text, work?.question?.id, work?.question?.closed]);
 
   useEffect(() => {
     const sent = answeringRef.current;
@@ -1105,7 +1176,7 @@ function App() {
         />
       ) : (
         <div
-          className={`grid h-dvh grid-cols-1 bg-paper text-ink overflow-hidden ${
+          className={`grid h-full grid-cols-1 overflow-hidden bg-paper text-ink ${
             gallery
               ? "min-[960px]:grid-cols-[220px_minmax(0,1fr)]"
               : "min-[960px]:grid-cols-[220px_minmax(0,1fr)_var(--panel-width)]"
@@ -1179,6 +1250,7 @@ function App() {
               : "border-transparent rounded-[6px] hover:bg-soft"
           }`}
           onClick={() => {
+            if (conversation.current && !gallery) parkedScroll.current = conversation.current.scrollTop;
             setGallery(true);
             setRenaming(false);
             setNavOpen(false);
@@ -1646,86 +1718,17 @@ function App() {
           </section>
         )}
 
-        <div inert={updating} className="flex-1 min-h-0 overflow-y-auto px-5 min-[960px]:px-7 py-6">
-            <div
-              className={`mx-auto w-full flex flex-col gap-[18px] ${
-                gallery ? "max-w-[880px]" : "max-w-[720px]"
-              }`}
-            >
-              {gallery && (
-                <section aria-label="Resultados por trabajo" className="flex flex-col gap-6">
-                  <h2 className="font-display text-[25px] font-normal text-ink">
-                    Todo lo que armamos
-                  </h2>
-                  {!hasGalleryResults && (
-                    <div className="rounded-[6px] border border-line bg-surface p-6 flex flex-col items-start gap-3">
-                      <p className="text-[15px] text-muted">
-                        Cuando armemos placas o presupuestos, los vas a encontrar acá.
-                      </p>
-                      <button
-                        type="button"
-                        className={buttonBordered}
-                        onClick={() => setGallery(false)}
-                      >
-                        <ArrowLeft size={16} strokeWidth={1.75} aria-hidden="true" />
-                        Volver al trabajo
-                      </button>
-                    </div>
-                  )}
-                  {[...state.works]
-                    .sort((a, b) => latestResult(b).localeCompare(latestResult(a)))
-                    .map((w) => {
-                      const results = w.messages
-                        .flatMap((m) => m.results || [])
-                        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-                      return results.length ? (
-                        <section key={w.id} className="flex flex-col gap-3">
-                          <div className="flex items-center justify-between gap-3 border-b border-line pb-2">
-                            <h3 className="font-display text-[20px] font-normal text-ink truncate">
-                              {w.title}
-                            </h3>
-                            <button
-                              type="button"
-                              className={buttonQuiet}
-                              onClick={() => {
-                                setSelected(w.id);
-                                setGallery(false);
-                                setRenaming(false);
-                              }}
-                            >
-                              Ir al trabajo
-                              <ArrowRight size={16} strokeWidth={1.75} aria-hidden="true" />
-                            </button>
-                          </div>
-                          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                            {results.map((f) => (
-                              <FileCard
-                                key={`${f.id}-${state.fileRevision}`}
-                                file={f}
-                                token={sessionSecret}
-                                fileRevision={state.fileRevision}
-                                onMarkOpened={markOpened}
-                                result
-                                onPreview={(file) =>
-                                  setPreview({
-                                    file,
-                                    list: results.filter((x) =>
-                                      x.mime.startsWith("image/"),
-                                    ),
-                                    trackOpened: true,
-                                  })
-                                }
-                              />
-                            ))}
-                          </div>
-                        </section>
-                      ) : null;
-                    })}
-                </section>
-              )}
-
+        <div className="relative min-h-0 flex-1">
+          <div
+            ref={conversation}
+            data-scroller="conversation"
+            inert={updating || gallery}
+            aria-hidden={gallery || undefined}
+            className={`absolute inset-0 overflow-y-auto [overflow-anchor:none] px-5 py-6 min-[960px]:px-7 ${gallery ? "invisible" : ""}`}
+          >
+            <div className="mx-auto flex w-full max-w-[720px] flex-col gap-[18px]">
               {/* Offline state */}
-              {!gallery && !online && !work && (
+              {!online && !work && (
                 <section className="my-12 max-w-[420px] w-full flex flex-col items-start gap-3">
                   <h2 className="font-display text-[25px] font-normal leading-tight text-ink flex items-center gap-2.5">
                     <WifiOff size={20} strokeWidth={1.75} className="text-muted shrink-0" aria-hidden="true" />
@@ -1780,7 +1783,7 @@ function App() {
               )}
 
               {/* Ready empty state */}
-              {!gallery && !work && canSend && (
+              {!work && canSend && (
                 <section className="my-12 max-w-[460px] w-full flex flex-col items-start gap-4">
                   <div className="flex flex-col gap-1.5">
                     <h2 className="font-display text-[25px] font-normal leading-tight text-ink">
@@ -1835,8 +1838,7 @@ function App() {
               )}
 
               {/* Conversation messages + timed progress log */}
-              {!gallery &&
-                work?.messages.map((m, i) => (
+              {work?.messages.map((m, i) => (
                   <React.Fragment key={m.id}>
                     <article
                       className={
@@ -1924,9 +1926,9 @@ function App() {
                   </React.Fragment>
                 ))}
 
-              {!gallery && work && (inProgressBlock || pausedProgressBlock)}
+              {work && (inProgressBlock || pausedProgressBlock)}
 
-              {!gallery && work?.question && (
+              {work?.question && (
                 <QuestionCard
                   key={work.question.id}
                   question={work.question}
@@ -1944,15 +1946,93 @@ function App() {
               )}
 
               {/* Details toggle inside conversation log when not shown in an active error banner */}
-              {!gallery && !showProblemBanner && work?.details && (
+              {!showProblemBanner && work?.details && (
                 <DetailsToggle text={work.details} className="pl-4 -mt-2" />
               )}
 
-              {!gallery && closingBlock}
-
-              <div ref={bottom} />
+              {closingBlock}
             </div>
           </div>
+          {gallery && (
+            <div
+              data-scroller="gallery"
+              inert={updating}
+              className="absolute inset-0 overflow-y-auto [overflow-anchor:none] px-5 py-6 min-[960px]:px-7"
+            >
+              <div className="mx-auto flex w-full max-w-[880px] flex-col gap-[18px]">
+                <section aria-label="Resultados por trabajo" className="flex flex-col gap-6">
+                  <h2 className="font-display text-[25px] font-normal text-ink">
+                    Todo lo que armamos
+                  </h2>
+                  {!hasGalleryResults && (
+                    <div className="rounded-[6px] border border-line bg-surface p-6 flex flex-col items-start gap-3">
+                      <p className="text-[15px] text-muted">
+                        Cuando armemos placas o presupuestos, los vas a encontrar acá.
+                      </p>
+                      <button
+                        type="button"
+                        className={buttonBordered}
+                        onClick={() => setGallery(false)}
+                      >
+                        <ArrowLeft size={16} strokeWidth={1.75} aria-hidden="true" />
+                        Volver al trabajo
+                      </button>
+                    </div>
+                  )}
+                  {[...state.works]
+                    .sort((a, b) => latestResult(b).localeCompare(latestResult(a)))
+                    .map((w) => {
+                      const results = w.messages
+                        .flatMap((m) => m.results || [])
+                        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+                      return results.length ? (
+                        <section key={w.id} className="flex flex-col gap-3">
+                          <div className="flex items-center justify-between gap-3 border-b border-line pb-2">
+                            <h3 className="font-display text-[20px] font-normal text-ink truncate">
+                              {w.title}
+                            </h3>
+                            <button
+                              type="button"
+                              className={buttonQuiet}
+                              onClick={() => {
+                                setSelected(w.id);
+                                setGallery(false);
+                                setRenaming(false);
+                              }}
+                            >
+                              Ir al trabajo
+                              <ArrowRight size={16} strokeWidth={1.75} aria-hidden="true" />
+                            </button>
+                          </div>
+                          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                            {results.map((f) => (
+                              <FileCard
+                                key={`${f.id}-${state.fileRevision}`}
+                                file={f}
+                                token={sessionSecret}
+                                fileRevision={state.fileRevision}
+                                onMarkOpened={markOpened}
+                                result
+                                onPreview={(file) =>
+                                  setPreview({
+                                    file,
+                                    list: results.filter((x) =>
+                                      x.mime.startsWith("image/"),
+                                    ),
+                                    trackOpened: true,
+                                  })
+                                }
+                              />
+                            ))}
+                          </div>
+                        </section>
+                      ) : null;
+                    })}
+                </section>
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* Status & error banners pinned above composer */}
         {!gallery &&
@@ -1964,7 +2044,7 @@ function App() {
               state.engine.safety.allowed &&
               !!protectionWarning(state.engine.safety)) ||
             showProblemBanner) && (
-            <div className="shrink-0 max-h-[40dvh] overflow-y-auto px-5 min-[960px]:px-7 pt-2 pb-3">
+            <div className="shrink-0 max-h-[40%] overflow-y-auto px-5 min-[960px]:px-7 pt-2 pb-3">
               <div className="mx-auto w-full max-w-[720px] flex flex-col gap-2.5">
                 {!online && work && (
                   <section
@@ -2183,6 +2263,7 @@ function App() {
           <div inert={updating} className="shrink-0 px-5 min-[960px]:px-7 pb-5">
             <form
               className="relative mx-auto w-full max-w-[720px] bg-surface border border-line focus-within:border-ink rounded-[6px] px-3 py-2.5 flex flex-col gap-2"
+              style={{ anchorName: "--composer" } as React.CSSProperties}
               onSubmit={(e) => {
                 e.preventDefault();
                 submitRequest();
@@ -2427,6 +2508,7 @@ function App() {
             onMarkOpened={markOpened}
             hasGalleryResults={hasGalleryResults}
             onOpenGallery={() => {
+              if (conversation.current && !gallery) parkedScroll.current = conversation.current.scrollTop;
               setGallery(true);
               setDeliverablesOpen(false);
               setFocusedMessageId(undefined);

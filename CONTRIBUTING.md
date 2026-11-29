@@ -72,7 +72,7 @@ El cuerpo lleva estas partes:
 - **Closes #número**.
 - Casilleros para las dos revisiones esperadas: la de Macroscope, que revisa al abrir el PR, y la del consejo, dos modelos de familias distintas que revisan el último commit. Cada comentario se responde con arreglado, ya cubierto o por qué no aplica.
 
-Antes de abrir el PR, corré `npm run typecheck`, `npm test` y `npm run build` cuando corresponda. Si el cambio no toca código, lo decís en **Verificación**.
+Antes de abrir el PR, corré `npm run typecheck`, `npm test` y `npm run build` cuando corresponda. Si el cambio toca `web/` o los estilos, corré también `npm run test:window`, que usa Edge. Si el cambio no toca código, lo decís en **Verificación**.
 
 Los PRs se mergean por *squash*. El título del PR pasa a ser el mensaje del commit en `main`, así que conviene escribirlo bien desde el principio.
 

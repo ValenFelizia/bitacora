@@ -33,8 +33,17 @@
   --font-sans: "Atkinson Hyperlegible", system-ui, sans-serif;
 }
 
+dialog.codex-import[open] {
+  display: flex;
+  flex-direction: column;
+}
+
 html,
-body {
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
   background-color: var(--paper);
   color: var(--ink);
   font-family: var(--font-sans);

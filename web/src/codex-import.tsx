@@ -123,6 +123,12 @@ export function CodexImport({ online, workspace, openRequest = 0, hideTrigger = 
     send({ type: "listCodexChats" });
   }
 
+  const codexStatus = phase === "loading" ? "Buscando tus chats…"
+    : phase === "importing" ? "Trayendo tus chats…"
+    : status ? status
+    : phase === "ready" && !chats.length && !error ? "No encontré chats de Codex en esta compu."
+    : "";
+
   return (
     <>
       {!hideTrigger && (
@@ -139,10 +145,10 @@ export function CodexImport({ online, workspace, openRequest = 0, hideTrigger = 
         aria-labelledby="codex-import-heading"
         onCancel={event => { if (phase === "importing") event.preventDefault(); }}
         onClose={() => { if (!dialog.current?.open) send({ type: "cancelCodexChatList" }); }}
-        className="m-auto w-[calc(100%-2rem)] max-w-[560px] max-h-[calc(100dvh-2rem)] rounded-[6px] border border-line bg-surface p-0 text-ink backdrop:bg-ink/40"
+        className="codex-import m-auto w-[calc(100%-2rem)] max-w-[560px] max-h-[calc(100%-2rem)] overflow-hidden rounded-[6px] border border-line bg-surface p-0 text-ink backdrop:bg-ink/40"
       >
-        <div className="flex max-h-[calc(100dvh-2rem)] flex-col">
-          <header className="flex items-center justify-between gap-3 px-5 pb-3 pt-4">
+        <div className="flex min-h-0 flex-col">
+          <header className="flex shrink-0 items-center justify-between gap-3 px-5 pb-3 pt-4">
             <h2 id="codex-import-heading" className="font-display text-[20px]">Traer chats de Codex</h2>
             <button
               type="button"
@@ -184,16 +190,13 @@ export function CodexImport({ online, workspace, openRequest = 0, hideTrigger = 
                 ))}
               </ul>
             )}
-            <div role="status" className="text-[15px] text-muted">
-              {phase === "loading" ? <p className="pb-4">Buscando tus chats…</p>
-                : phase === "importing" ? <p className="pt-3">Trayendo tus chats…</p>
-                : status ? <p className="pt-3">{status}</p>
-                : !chats.length && !error ? <p className="pb-4">No encontré chats de Codex en esta compu.</p> : null}
-            </div>
-            {error && <p role="alert" className="pt-3 text-[15px] text-danger">{error}</p>}
           </div>
+          <div role="status" className={`shrink-0 px-5 text-[15px] text-muted ${codexStatus ? "pb-3" : ""}`}>
+            {codexStatus}
+          </div>
+          {error && <p role="alert" className="shrink-0 px-5 pb-3 text-[15px] text-danger">{error}</p>}
           {(chats.length > 0 || error) && (
-            <footer className="flex justify-end gap-2 px-5 py-4 text-[14px]">
+            <footer className="flex shrink-0 justify-end gap-2 px-5 py-4 text-[14px]">
               {error && phase === "ready" && <button type="button" disabled={!online} className={button + " border-line"} onClick={load}>Actualizar lista</button>}
               {chats.length > 0 && (
                 <button
