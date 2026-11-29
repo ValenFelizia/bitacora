@@ -553,6 +553,31 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
     assert.ok(wideTable.wrapRight <= wideTable.conversationRight + 1, "the table frame ends outside the conversation");
     await assertWindowStill(page, "wide table");
     assertPageFits(await metrics(page), "wide table");
+    const wideFrame = page.getByRole("region", { name: "Tabla: Hotel, Ciudad, Habitación, Régimen, Tarifa, Impuestos, Total, Vigencia" });
+    await wideFrame.waitFor();
+    assert.equal(await wideFrame.getAttribute("tabindex"), "0", "a table that overflows can take the focus");
+
+    engine.emit({
+      type: "message",
+      conversationId: "conversation-1",
+      id: "tabla-itinerario",
+      text: [
+        "| Día | Plan |",
+        "| --- | --- |",
+        `| 1 | ${"Llegada al aeropuerto, traslado al hotel, almuerzo libre y paseo por la costanera. ".repeat(4).trim()} |`,
+      ].join("\n"),
+      delta: false,
+    });
+    const itinerary = page.getByRole("region", { name: "Tabla: Día, Plan" });
+    await itinerary.waitFor();
+    const longCell = await itinerary.locator("td").nth(1).evaluate((cell) => {
+      const box = cell.getBoundingClientRect();
+      const line = parseFloat(getComputedStyle(cell).lineHeight) || 20;
+      return { width: box.width, lines: box.height / line };
+    });
+    assert.ok(longCell.width < 400, `a long cell is ${longCell.width}px wide`);
+    assert.ok(longCell.lines > 3, `a long cell kept ${longCell.lines.toFixed(1)} lines`);
+    assert.equal(await itinerary.getAttribute("tabindex"), null, "a table that fits does not add a tab stop");
 
     await page.getByRole("button", { name: "Galería" }).click();
     await page.getByRole("heading", { name: "Todo lo que armamos" }).waitFor();
