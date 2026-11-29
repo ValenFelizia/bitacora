@@ -1,6 +1,6 @@
-import { createContext, useContext, type AnchorHTMLAttributes, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
-import { codexFileMarkdown, prepareAgentMarkdown } from "./codex-file-markdown";
+import { codexFileMarkdown, prepareAgentMarkdown, remarkGfmTable } from "./codex-file-markdown";
 import { ReferencedFileCard } from "./files";
 
 const externalLink = /^https?:\/\//i;
@@ -106,11 +106,38 @@ function DirectiveSpan({
   return <FileReference path={path} live={node?.properties?.dataFileLive === "true" || node?.properties?.dataFileLive === true} />;
 }
 
+function TableScroll({ children }: { children?: ReactNode }) {
+  const frame = useRef<HTMLDivElement>(null);
+  const [label, setLabel] = useState("Tabla");
+  const [scrollable, setScrollable] = useState(false);
+  useEffect(() => {
+    const element = frame.current;
+    if (!element) return;
+    const headers = [...element.querySelectorAll("th")]
+      .map((cell) => cell.textContent?.trim())
+      .filter(Boolean);
+    setLabel(headers.length ? `Tabla: ${headers.join(", ")}` : "Tabla");
+    const measure = () => setScrollable(element.scrollWidth > element.clientWidth + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    if (element.firstElementChild) observer.observe(element.firstElementChild);
+    return () => observer.disconnect();
+  }, [children]);
+  return (
+    <div ref={frame} className="table-scroll" role="region" aria-label={label} tabIndex={scrollable ? 0 : undefined}>
+      <table>{children}</table>
+    </div>
+  );
+}
+
 const components: Components = {
   a: ({ node: _, href, children }) => <MarkdownLink href={href}>{children}</MarkdownLink>,
   span: ({ node, children, ...props }) => (
     <DirectiveSpan node={node as { properties?: Record<string, unknown> }} {...props}>{children}</DirectiveSpan>
   ),
+  table: ({ children }) => <TableScroll>{children}</TableScroll>,
+  th: ({ node: _, children, ...props }) => <th {...props} scope="col">{children}</th>,
 };
 
 export function AgentMarkdown({
@@ -132,7 +159,7 @@ export function AgentMarkdown({
       <div className="markdown [overflow-wrap:anywhere]">
         <ReactMarkdown
           skipHtml
-          remarkPlugins={[codexFileMarkdown(prepared.marks)]}
+          remarkPlugins={[remarkGfmTable, codexFileMarkdown(prepared.marks)]}
           urlTransform={transformUrl}
           components={components}
         >

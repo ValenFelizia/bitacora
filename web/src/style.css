@@ -93,16 +93,22 @@ body,
   }
 }
 
+.markdown {
+  min-width: 0;
+  max-width: 100%;
+}
 .markdown p,
 .markdown ul,
 .markdown ol,
-.markdown pre {
+.markdown pre,
+.markdown .table-scroll {
   margin-bottom: 0.8em;
 }
 .markdown p:last-child,
 .markdown ul:last-child,
 .markdown ol:last-child,
-.markdown pre:last-child {
+.markdown pre:last-child,
+.markdown .table-scroll:last-child {
   margin-bottom: 0;
 }
 .markdown ul {
@@ -137,4 +143,35 @@ body,
 .markdown pre code {
   background: transparent;
   padding: 0;
+}
+.markdown .table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.markdown .table-scroll:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.markdown table {
+  width: max-content;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.markdown :is(th, td) {
+  border: 1px solid var(--line);
+  padding: 0.35em 0.7em;
+  text-align: start;
+  vertical-align: top;
+  min-width: 6rem;
+  max-width: 18rem;
+  overflow-wrap: break-word;
+  color: var(--ink);
+}
+.markdown :is(th, td)[style*="right"] {
+  white-space: nowrap;
+}
+.markdown thead th {
+  background: var(--soft);
+  font-weight: 700;
 }

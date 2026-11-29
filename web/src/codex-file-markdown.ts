@@ -1,5 +1,8 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import type { Nodes, Parent, Root, RootContent, Text } from "mdast";
+import { gfmTable } from "micromark-extension-gfm-table";
+import type { Plugin } from "unified";
 
 const names = ["codex-file-citation", "codex-inline-vis", "codex-live-vis"];
 const name = names.join("|");
@@ -25,6 +28,23 @@ function sticky(pattern: RegExp, source: string, index: number) {
   return pattern.exec(source);
 }
 
+function gfmTableOptions() {
+  return {
+    extensions: [gfmTable()],
+    mdastExtensions: [gfmTableFromMarkdown()],
+  };
+}
+
+export const remarkGfmTable: Plugin = function () {
+  const data = this.data() as {
+    micromarkExtensions?: ReturnType<typeof gfmTableOptions>["extensions"];
+    fromMarkdownExtensions?: ReturnType<typeof gfmTableOptions>["mdastExtensions"];
+  };
+  const options = gfmTableOptions();
+  (data.micromarkExtensions ??= []).push(...options.extensions);
+  (data.fromMarkdownExtensions ??= []).push(...options.mdastExtensions);
+};
+
 function literalRanges(source: string) {
   const ranges: Array<[number, number]> = [];
   const visit = (node: Nodes) => {
@@ -36,7 +56,7 @@ function literalRanges(source: string) {
     }
     if ("children" in node) for (const child of node.children) visit(child);
   };
-  visit(fromMarkdown(source));
+  visit(fromMarkdown(source, gfmTableOptions()));
   return ranges;
 }
 

@@ -258,6 +258,35 @@ test("folders with a dot in the name are still files, known web addresses are no
   assert.equal(markdownFilePath("agencia.com.ar/precios"), undefined);
 });
 
+test("agent tables keep pipes, file names and code, and skip the other GitHub extras", () => {
+  const html = render([
+    "www.agencia.com y https://example.test/suelto siguen como texto.",
+    "",
+    "~~tachado~~",
+    "",
+    "- [ ] sin casilla",
+    "",
+    "| Hotel | Nota | Tarifa |",
+    "| --- | --- | ---: |",
+    String.raw`| Sol | 10 \| 20 | USD 180 |`,
+    '| Río | `:codex-file-citation{path="oculto.pdf"}` | :codex-file-citation{path="C:/Agencia/cotizacion.pdf"} |',
+    '| Corte | `a|b :codex-file-citation{path="partido.pdf"}` | sigue |',
+  ].join("\n"));
+  assert.match(html, /<table>/);
+  assert.match(html, /<th[^>]*scope="col"[^>]*>Hotel<\/th>/);
+  assert.match(html, /<th[^>]*style="text-align:right"[^>]*>Tarifa<\/th>/);
+  assert.match(html, /<td>10 \| 20<\/td>/);
+  assert.match(html, /<td style="text-align:right">USD 180<\/td>/);
+  assert.match(html, /<td style="text-align:right"><span>cotizacion\.pdf<\/span><\/td>/);
+  assert.match(html, /<code>:codex-file-citation\{path=&quot;oculto\.pdf&quot;\}<\/code>/);
+  assert.match(html, /<span>partido\.pdf<\/span>/);
+  assert.match(html, /class="table-scroll"/);
+  assert.match(html, /aria-label="Tabla"/);
+  assert.doesNotMatch(html, /<span>oculto\.pdf<\/span>|codex-file-citation\{path=&quot;partido|codex-file-citation\{path=&quot;C:|<del|checkbox|href="http:\/\/www\.agencia\.com"|href="https:\/\/example\.test\/suelto"/);
+  assert.match(html, /~~tachado~~/);
+  assert.match(html, /sin casilla/);
+});
+
 test("private marker characters written by the agent never become a file card", () => {
   const html = render('Antes :codex-file-citation{path="a.pdf"} y 0 después');
   assert.equal((html.match(/a\.pdf/g) ?? []).length, 1, html);
