@@ -426,6 +426,38 @@ test("the window does not scroll at 125% scale, and dialogs stay inside it", asy
     await page.getByText("hasta el final.").waitFor();
     assertAtEnd(await scrollBox(conversation), "back at the end, the conversation follows");
 
+    await conversation.hover();
+    await page.mouse.wheel(0, -40);
+    engine.emit({
+      type: "message",
+      conversationId: "conversation-1",
+      id: "stream",
+      text: " Una línea más.",
+      delta: true,
+    });
+    await page.getByText("Una línea más.").waitFor();
+    const afterWheel = await scrollBox(conversation);
+    assert.ok(
+      afterWheel.top + 2 < afterWheel.room,
+      `one wheel step up from the end was pulled back: ${afterWheel.top}px of ${afterWheel.room}px`,
+    );
+
+    await conversation.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+      element.dispatchEvent(new Event("scroll"));
+    });
+    await conversation.evaluate((element) => {
+      const late = document.createElement("div");
+      late.dataset.late = "";
+      late.style.height = "240px";
+      element.firstElementChild?.append(late);
+    });
+    await page.waitForFunction(() => {
+      const element = document.querySelector("[data-scroller=conversation]");
+      return !!element && element.scrollHeight - element.scrollTop - element.clientHeight <= 2;
+    });
+    await conversation.evaluate((element) => element.querySelector("[data-late]")?.remove());
+
     await conversation.evaluate((element) => {
       element.scrollTop = 0;
       element.dispatchEvent(new Event("scroll"));

@@ -709,8 +709,37 @@ function App() {
       else if (top + 1 < lastTop) followConversation.current = false;
       lastTop = top;
     };
+    // A scroll event can report no movement when new text lands in the same
+    // frame as the person's gesture, so the gesture itself stops following.
+    const stopFollowing = () => {
+      if (!galleryOpen.current) followConversation.current = false;
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0) stopFollowing();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (["ArrowUp", "PageUp", "Home"].includes(event.key)) stopFollowing();
+    };
+    const onPointer = (event: PointerEvent) => {
+      if (event.target === scroller) stopFollowing();
+    };
+    const followGrowth = new ResizeObserver(() => {
+      if (followConversation.current && !galleryOpen.current) scroller.scrollTop = scroller.scrollHeight;
+    });
+    if (scroller.firstElementChild) followGrowth.observe(scroller.firstElementChild);
     scroller.addEventListener("scroll", remember, { passive: true });
-    return () => scroller.removeEventListener("scroll", remember);
+    scroller.addEventListener("wheel", onWheel, { passive: true });
+    scroller.addEventListener("keydown", onKey);
+    scroller.addEventListener("pointerdown", onPointer);
+    scroller.addEventListener("touchmove", stopFollowing, { passive: true });
+    return () => {
+      followGrowth.disconnect();
+      scroller.removeEventListener("scroll", remember);
+      scroller.removeEventListener("wheel", onWheel);
+      scroller.removeEventListener("keydown", onKey);
+      scroller.removeEventListener("pointerdown", onPointer);
+      scroller.removeEventListener("touchmove", stopFollowing);
+    };
   }, [state.welcome]);
 
   useLayoutEffect(() => {
@@ -1221,7 +1250,7 @@ function App() {
               : "border-transparent rounded-[6px] hover:bg-soft"
           }`}
           onClick={() => {
-            if (conversation.current) parkedScroll.current = conversation.current.scrollTop;
+            if (conversation.current && !gallery) parkedScroll.current = conversation.current.scrollTop;
             setGallery(true);
             setRenaming(false);
             setNavOpen(false);
@@ -2479,7 +2508,7 @@ function App() {
             onMarkOpened={markOpened}
             hasGalleryResults={hasGalleryResults}
             onOpenGallery={() => {
-              if (conversation.current) parkedScroll.current = conversation.current.scrollTop;
+              if (conversation.current && !gallery) parkedScroll.current = conversation.current.scrollTop;
               setGallery(true);
               setDeliverablesOpen(false);
               setFocusedMessageId(undefined);

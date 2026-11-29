@@ -1547,7 +1547,7 @@ export function FilePreviewModal({
             </div>
           </div>
         ) : (
-          <div className="flex items-center justify-center bg-paper p-5">
+          <div className="flex min-h-0 items-center justify-center overflow-y-auto bg-paper p-5">
             <p className="text-[14px] text-muted">
               {fetched.missing && !previewProblem ? "Ya no está disponible."
                  : fetched.loading || drawn.loading ? "Cargando…"
