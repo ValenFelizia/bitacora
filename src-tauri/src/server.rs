@@ -16,14 +16,15 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
-    GENERIC_WRITE, INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, GENERIC_WRITE,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Cryptography::{
     BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, DELETE, FILE_ATTRIBUTE_NORMAL, OPEN_EXISTING,
+    CreateFileW, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::{
     JobObjects::{
@@ -342,13 +343,6 @@ impl Server {
                     ));
                     false
                 }
-                Err(RuntimeWaitError::AccessDenied { relative, code }) => {
-                    self.log(&format!(
-                        "Windows no dejó abrir un archivo de Bitácora y no actualicé: {} (Windows {code}).",
-                        relative.display()
-                    ));
-                    false
-                }
             }
         } else {
             !self.exiting()
@@ -581,83 +575,49 @@ fn parse_ready(mut output: impl BufRead) -> io::Result<u16> {
 enum RuntimeWaitError {
     Cancelled,
     InUse { relative: PathBuf, code: u32 },
-    AccessDenied { relative: PathBuf, code: u32 },
 }
 
-enum ProbeStatus {
-    Ready,
-    Locked(u32),
-    AccessDenied(u32),
-}
-
-/// Waits until runtime `.exe` and `.node` binaries can be opened for write and
-/// delete before starting the installer. Right after the job object reports
-/// zero active processes, Windows can still reject writes to exiting binaries
-/// like `codex.exe` with `ERROR_SHARING_VIOLATION` for ~55–85 ms.
+/// Waits until no runtime `.exe` or `.node` binary is held by a handle that
+/// denies writing, which is what makes the installer fail. Right after the job
+/// object reports zero processes, Windows can still hold `codex.exe` this way
+/// for about 55–85 ms.
 fn wait_for_runtime_files(
     install_dir: &Path,
     timeout: Duration,
     poll_interval: Duration,
     should_stop: impl Fn() -> bool,
 ) -> Result<(), RuntimeWaitError> {
-    let runtime_dir = install_dir.join("runtime");
-    if !runtime_dir.is_dir() {
-        return Ok(());
-    }
-    let mut pending = collect_runtime_binaries(install_dir, &runtime_dir)?;
-    if pending.is_empty() {
-        return Ok(());
-    }
+    let files = runtime_binaries(&install_dir.join("runtime"));
     let deadline = Instant::now() + timeout;
     loop {
         if should_stop() {
             return Err(RuntimeWaitError::Cancelled);
         }
-        let mut still_locked = Vec::new();
-        for path in pending {
-            match probe_file_writable(&path) {
-                ProbeStatus::Ready => {}
-                ProbeStatus::Locked(code) => still_locked.push((path, code)),
-                ProbeStatus::AccessDenied(code) => {
-                    return Err(RuntimeWaitError::AccessDenied {
-                        relative: relative_path(install_dir, &path),
-                        code,
-                    });
-                }
-            }
-        }
-        if still_locked.is_empty() {
+        // Every pass checks every file: one released earlier can be taken again.
+        let Some((path, code)) = files
+            .iter()
+            .find_map(|path| locked_code(path).map(|code| (path, code)))
+        else {
             return Ok(());
-        }
+        };
         let now = Instant::now();
         if now >= deadline {
-            let (path, code) = still_locked.into_iter().next().unwrap();
             return Err(RuntimeWaitError::InUse {
-                relative: relative_path(install_dir, &path),
+                relative: path.strip_prefix(install_dir).unwrap_or(path).to_path_buf(),
                 code,
             });
         }
-        pending = still_locked.into_iter().map(|(path, _)| path).collect();
         thread::sleep(poll_interval.min(deadline - now));
     }
 }
 
-fn collect_runtime_binaries(
-    install_dir: &Path,
-    runtime_dir: &Path,
-) -> Result<Vec<PathBuf>, RuntimeWaitError> {
+/// The `.exe` and `.node` files under `runtime`; none when it does not exist.
+fn runtime_binaries(runtime_dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut dirs = vec![runtime_dir.to_path_buf()];
     while let Some(dir) = dirs.pop() {
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
-                return Err(RuntimeWaitError::AccessDenied {
-                    relative: relative_path(install_dir, &dir),
-                    code: ERROR_ACCESS_DENIED,
-                });
-            }
-            Err(_) => continue,
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
         };
         for entry in entries.flatten() {
             let Ok(file_type) = entry.file_type() else {
@@ -666,36 +626,29 @@ fn collect_runtime_binaries(
             let path = entry.path();
             if file_type.is_dir() {
                 dirs.push(path);
-            } else if file_type.is_file() && is_runtime_binary(&path) {
+            } else if file_type.is_file()
+                && path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("node")
+                })
+            {
                 files.push(path);
             }
         }
     }
-    files.sort();
-    Ok(files)
+    files
 }
 
-fn is_runtime_binary(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("node"))
-}
-
-fn relative_path(base: &Path, path: &Path) -> PathBuf {
-    path.strip_prefix(base).unwrap_or(path).to_path_buf()
-}
-
-fn probe_file_writable(path: &Path) -> ProbeStatus {
-    let wide: Vec<u16> = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
+/// The Windows error when another handle denies writing to the file. Sharing
+/// everything means readers that allow writes, such as a scanner, do not count,
+/// and any other error (read-only file, missing file) is left to the installer,
+/// which handles it on its own.
+fn locked_code(path: &Path) -> Option<u32> {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     let handle = unsafe {
         CreateFileW(
             wide.as_ptr(),
             GENERIC_WRITE | DELETE,
-            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             std::ptr::null(),
             OPEN_EXISTING,
             FILE_ATTRIBUTE_NORMAL,
@@ -703,18 +656,12 @@ fn probe_file_writable(path: &Path) -> ProbeStatus {
         )
     };
     if handle != INVALID_HANDLE_VALUE {
-        unsafe {
-            CloseHandle(handle);
-        }
-        return ProbeStatus::Ready;
+        unsafe { CloseHandle(handle) };
+        return None;
     }
-    match io::Error::last_os_error()
-        .raw_os_error()
-        .map(|code| code as u32)
-    {
-        Some(code @ (ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)) => ProbeStatus::Locked(code),
-        Some(code @ ERROR_ACCESS_DENIED) => ProbeStatus::AccessDenied(code),
-        _ => ProbeStatus::Ready,
+    match io::Error::last_os_error().raw_os_error().map(|code| code as u32) {
+        Some(code @ (ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)) => Some(code),
+        _ => None,
     }
 }
 
@@ -853,15 +800,20 @@ mod tests {
     }
 
     #[test]
-    fn wait_for_runtime_files_blocks_on_access_denied() {
-        let dir = TempDir::new("access-denied");
-        let addon = dir.0.join(r"runtime\native\addon.node");
+    fn wait_for_runtime_files_leaves_read_only_files_and_readers_to_the_installer() {
+        let dir = TempDir::new("read-only");
+        let addon = dir.0.join(r"runtime\native\addon.NODE");
         fs::create_dir_all(addon.parent().unwrap()).unwrap();
         fs::write(&addon, b"addon").unwrap();
-
         let mut perms = fs::metadata(&addon).unwrap().permissions();
         perms.set_readonly(true);
         fs::set_permissions(&addon, perms).unwrap();
+        // A scanner-like reader that lets others write and delete.
+        let reader = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(&addon)
+            .unwrap();
 
         let result = wait_for_runtime_files(
             &dir.0,
@@ -870,16 +822,36 @@ mod tests {
             || false,
         );
 
+        drop(reader);
         let mut perms = fs::metadata(&addon).unwrap().permissions();
         perms.set_readonly(false);
         fs::set_permissions(&addon, perms).unwrap();
+        assert_eq!(result, Ok(()));
+    }
 
-        assert_eq!(
-            result,
-            Err(RuntimeWaitError::AccessDenied {
-                relative: PathBuf::from(r"runtime\native\addon.node"),
-                code: ERROR_ACCESS_DENIED,
-            })
+    #[test]
+    fn wait_for_runtime_files_stops_when_the_app_closes() {
+        let dir = TempDir::new("cancelled");
+        let codex = dir.0.join(r"runtime\codex\bin\codex.exe");
+        fs::create_dir_all(codex.parent().unwrap()).unwrap();
+        fs::write(&codex, b"binary").unwrap();
+        let _lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&codex)
+            .unwrap();
+        let started = Instant::now();
+        let checks = AtomicU64::new(0);
+
+        let result = wait_for_runtime_files(
+            &dir.0,
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            || checks.fetch_add(1, Ordering::Relaxed) >= 2,
         );
+
+        assert_eq!(result, Err(RuntimeWaitError::Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }
