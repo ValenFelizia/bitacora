@@ -2,6 +2,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, BufRead, BufReader, Read, Write},
     os::windows::{
+        ffi::OsStrExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
     },
@@ -14,8 +15,16 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, GENERIC_WRITE,
+    INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::Security::Cryptography::{
     BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::{
     JobObjects::{
@@ -30,6 +39,8 @@ use windows_sys::Win32::System::{
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(90);
 const SAVE_GRACE: Duration = Duration::from_millis(2_500);
 const DRAIN_LIMIT: Duration = Duration::from_secs(15);
+const RUNTIME_UNLOCK_LIMIT: Duration = Duration::from_secs(5);
+const RUNTIME_UNLOCK_POLL: Duration = Duration::from_millis(50);
 const LOG_LIMIT: u64 = 1024 * 1024;
 
 pub struct Server {
@@ -307,17 +318,42 @@ impl Server {
         let stopped = process.stop_for_update();
         let drained = self.drain_job(&process);
         drop(process);
-        let result = if let Err(error) = stopped {
+        let ready = if let Err(error) = stopped {
             self.log(&format!("No se pudo preparar la actualización: {error}"));
-            Err(InstallError::Failed)
+            false
         } else if !drained || self.exiting() {
             // A process that outlived the drain may still lock installed files.
-            Err(InstallError::Failed)
+            false
+        } else if let Some(install_dir) = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        {
+            match wait_for_runtime_files(
+                &install_dir,
+                RUNTIME_UNLOCK_LIMIT,
+                RUNTIME_UNLOCK_POLL,
+                || self.exiting(),
+            ) {
+                Ok(()) => !self.exiting(),
+                Err(RuntimeWaitError::Cancelled) => false,
+                Err(RuntimeWaitError::InUse { relative, code }) => {
+                    self.log(&format!(
+                        "Un archivo de Bitácora siguió en uso y no actualicé: {} (Windows {code}).",
+                        relative.display()
+                    ));
+                    false
+                }
+            }
         } else {
+            !self.exiting()
+        };
+        let result = if ready {
             install().map_err(|error| {
                 self.log(&format!("No se pudo iniciar el instalador: {error}"));
                 InstallError::Failed
             })
+        } else {
+            Err(InstallError::Failed)
         };
         self.finish_update();
         result
@@ -535,9 +571,127 @@ fn parse_ready(mut output: impl BufRead) -> io::Result<u16> {
     ))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum RuntimeWaitError {
+    Cancelled,
+    InUse { relative: PathBuf, code: u32 },
+}
+
+/// Waits until no runtime `.exe` or `.node` binary is held by a handle that
+/// denies writing, which is what makes the installer fail. Right after the job
+/// object reports zero processes, Windows can still hold `codex.exe` this way
+/// for about 55–85 ms.
+fn wait_for_runtime_files(
+    install_dir: &Path,
+    timeout: Duration,
+    poll_interval: Duration,
+    should_stop: impl Fn() -> bool,
+) -> Result<(), RuntimeWaitError> {
+    let files = runtime_binaries(&install_dir.join("runtime"));
+    let deadline = Instant::now() + timeout;
+    loop {
+        if should_stop() {
+            return Err(RuntimeWaitError::Cancelled);
+        }
+        // Every pass checks every file: one released earlier can be taken again.
+        let Some((path, code)) = files
+            .iter()
+            .find_map(|path| locked_code(path).map(|code| (path, code)))
+        else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(RuntimeWaitError::InUse {
+                relative: path.strip_prefix(install_dir).unwrap_or(path).to_path_buf(),
+                code,
+            });
+        }
+        thread::sleep(poll_interval.min(deadline - now));
+    }
+}
+
+/// The `.exe` and `.node` files under `runtime`; none when it does not exist.
+fn runtime_binaries(runtime_dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut dirs = vec![runtime_dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if file_type.is_dir() {
+                dirs.push(path);
+            } else if file_type.is_file()
+                && path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("node")
+                })
+            {
+                files.push(path);
+            }
+        }
+    }
+    files
+}
+
+/// The Windows error when another handle denies writing to the file. Sharing
+/// everything means readers that allow writes, such as a scanner, do not count,
+/// and any other error (read-only file, missing file) is left to the installer,
+/// which handles it on its own.
+fn locked_code(path: &Path) -> Option<u32> {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_WRITE | DELETE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle != INVALID_HANDLE_VALUE {
+        unsafe { CloseHandle(handle) };
+        return None;
+    }
+    match io::Error::last_os_error().raw_os_error().map(|code| code as u32) {
+        Some(code @ (ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)) => Some(code),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::sync::atomic::AtomicU64;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "bitacora-server-{label}-{}-{id}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn reads_port_after_noise_and_leaves_the_rest_in_the_reader() {
@@ -563,5 +717,141 @@ mod tests {
                 .kind(),
             io::ErrorKind::UnexpectedEof
         );
+    }
+
+    #[test]
+    fn wait_for_runtime_files_skips_missing_runtime_dir() {
+        let dir = TempDir::new("missing-runtime");
+        let started = Instant::now();
+        assert_eq!(
+            wait_for_runtime_files(
+                &dir.0,
+                Duration::from_secs(5),
+                Duration::from_millis(50),
+                || false,
+            ),
+            Ok(())
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn wait_for_runtime_files_reports_locked_binary_and_waits_for_release() {
+        let dir = TempDir::new("locked-binary");
+        let codex = dir.0.join(r"runtime\codex\bin\codex.exe");
+        let addon = dir.0.join(r"runtime\native\addon.node");
+        let ignored = dir.0.join(r"runtime\readme.txt");
+        fs::create_dir_all(codex.parent().unwrap()).unwrap();
+        fs::create_dir_all(addon.parent().unwrap()).unwrap();
+        fs::write(&codex, b"binary").unwrap();
+        fs::write(&addon, b"addon").unwrap();
+        fs::write(&ignored, b"text").unwrap();
+
+        let _ignored_lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&ignored)
+            .unwrap();
+        assert_eq!(
+            wait_for_runtime_files(
+                &dir.0,
+                Duration::from_millis(100),
+                Duration::from_millis(20),
+                || false,
+            ),
+            Ok(())
+        );
+
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&codex)
+            .unwrap();
+        assert_eq!(
+            wait_for_runtime_files(
+                &dir.0,
+                Duration::from_millis(60),
+                Duration::from_millis(20),
+                || false,
+            ),
+            Err(RuntimeWaitError::InUse {
+                relative: PathBuf::from(r"runtime\codex\bin\codex.exe"),
+                code: ERROR_SHARING_VIOLATION,
+            })
+        );
+
+        let releaser = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            drop(lock);
+        });
+        assert_eq!(
+            wait_for_runtime_files(
+                &dir.0,
+                Duration::from_secs(2),
+                Duration::from_millis(20),
+                || false,
+            ),
+            Ok(())
+        );
+        releaser.join().unwrap();
+        assert_eq!(fs::read(&codex).unwrap(), b"binary");
+    }
+
+    #[test]
+    fn wait_for_runtime_files_leaves_read_only_files_and_readers_to_the_installer() {
+        let dir = TempDir::new("read-only");
+        let addon = dir.0.join(r"runtime\native\addon.NODE");
+        fs::create_dir_all(addon.parent().unwrap()).unwrap();
+        fs::write(&addon, b"addon").unwrap();
+        let mut perms = fs::metadata(&addon).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&addon, perms).unwrap();
+        // A scanner-like reader that lets others write and delete.
+        let reader = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(&addon)
+            .unwrap();
+
+        let result = wait_for_runtime_files(
+            &dir.0,
+            Duration::from_secs(5),
+            Duration::from_millis(50),
+            || false,
+        );
+
+        drop(reader);
+        let mut perms = fs::metadata(&addon).unwrap().permissions();
+        perms.set_readonly(false);
+        fs::set_permissions(&addon, perms).unwrap();
+        assert_eq!(result, Ok(()));
+    }
+
+    #[test]
+    fn wait_for_runtime_files_stops_when_the_app_closes() {
+        let dir = TempDir::new("cancelled");
+        let codex = dir.0.join(r"runtime\codex\bin\codex.exe");
+        fs::create_dir_all(codex.parent().unwrap()).unwrap();
+        fs::write(&codex, b"binary").unwrap();
+        let _lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&codex)
+            .unwrap();
+        let started = Instant::now();
+        let checks = AtomicU64::new(0);
+
+        let result = wait_for_runtime_files(
+            &dir.0,
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            || checks.fetch_add(1, Ordering::Relaxed) >= 2,
+        );
+
+        assert_eq!(result, Err(RuntimeWaitError::Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }
